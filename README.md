@@ -29,17 +29,39 @@ For a dev script that is plain `vite ...`, the project needs no configuration. t
 
 ## Install
 
+Install tailpeek with Homebrew:
+
+```sh
+brew install voiji/tap/tailpeek
+tailpeek doctor
+```
+
+Homebrew installs a tagged release, and it checks the download against a sha256 hash in the formula. It also installs `jq`. `tailpeek doctor` prints one line per prerequisite. An `ok=` line is done. A `todo=` line needs you. For example, if Tailscale is missing, it tells you to install it.
+
+To use the `/tailpeek` skill in Claude Code, link it from the Homebrew install:
+
+```sh
+mkdir -p ~/.claude/skills
+ln -sfn "$(brew --prefix)/opt/tailpeek/share/tailpeek/skills/tailpeek" ~/.claude/skills/tailpeek
+```
+
+The link points at the current version, so it keeps working after `brew upgrade tailpeek`. To remove tailpeek, run `brew uninstall tailpeek` and `rm ~/.claude/skills/tailpeek`.
+
+### One-line installer
+
+If you do not use Homebrew for tailpeek, this command installs it from the main branch:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/voiji/tailpeek/main/install.sh | bash
 ```
 
 This one command sets up everything:
 
-1. It installs `jq` with Homebrew, if `jq` is missing.
-2. It puts the `tailpeek` script in `~/.local/bin`, and adds that folder to your `PATH` if needed.
+1. If `jq` is missing, it installs `jq` with Homebrew.
+2. It puts the `tailpeek` script in `~/.local/bin`. If that folder is not on your `PATH`, it adds it.
 3. It installs the `/tailpeek` skill for Claude Code. The skill carries its own copy of the script.
 4. If Tailscale is missing, it offers to install it with Homebrew.
-5. It runs `tailpeek doctor`, which prints one line per prerequisite: `ok=` when it is done, `todo=` when it needs you.
+5. It runs `tailpeek doctor`, which prints one line per prerequisite. An `ok=` line is done. A `todo=` line needs you.
 
 The `todo=` lines are the steps that only you can do, such as signing in to Tailscale or installing it on your phone. Run `tailpeek doctor` again at any time to see what is left.
 

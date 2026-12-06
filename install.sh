@@ -114,9 +114,9 @@ esac
 if command -v tailscale >/dev/null || [ -d /Applications/Tailscale.app ]; then
 	say "Tailscale is installed"
 elif command -v brew >/dev/null && ask "Tailscale is not installed. Install it now with Homebrew?"; then
-	brew install --cask tailscale
+	brew install --cask tailscale-app
 else
-	say "install Tailscale from https://tailscale.com/download (or: brew install --cask tailscale)"
+	say "install Tailscale from https://tailscale.com/download (or: brew install --cask tailscale-app)"
 fi
 
 # 5. What is left for the user. doctor prints ok= and todo= lines and exits 1 if a todo remains.

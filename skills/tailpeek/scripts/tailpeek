@@ -41,7 +41,7 @@ doctor() {
 	# Without jq, tailpeek cannot read the Tailscale status, so the checks below cannot run.
 	if command -v jq >/dev/null; then ok "jq"; else need "install jq: brew install jq"; return 1; fi
 	if [ ! -x "$TAILSCALE" ]; then
-		need "install Tailscale on this Mac: https://tailscale.com/download (or: brew install --cask tailscale)"
+		need "install Tailscale on this Mac: https://tailscale.com/download (or: brew install --cask tailscale-app)"
 		need "install Tailscale on your phone and sign in to the same account"
 		[ "$todo" = 0 ]; return
 	fi
@@ -71,6 +71,7 @@ fi
 
 # tailpeek does not download and run code itself. It prints the update command for each way to install.
 if [ "${1:-}" = update ]; then
+	echo "If you installed tailpeek with Homebrew, run: brew upgrade tailpeek"
 	echo "If you installed tailpeek with skills.sh, run: npx skills update"
 	echo "If you used the one-line installer, run it again: https://github.com/voiji/tailpeek#install"
 	exit 0
