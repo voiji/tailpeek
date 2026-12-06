@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# A stand-in for the tailscale CLI, enough for devlink: status, and serve on/off/status.
+# It keeps the serve configuration in $FAKE_TS_DIR/serve.json, in the shape tailscale prints.
+set -euo pipefail
+dir="${FAKE_TS_DIR:?}"
+conf="$dir/serve.json"
+host="test-mac.example.ts.net"
+[ -f "$conf" ] || echo '{}' >"$conf"
+echo "$*" >>"$dir/calls.log"
+
+if [ "$1 ${2:-}" = "status --json" ]; then
+	echo "{\"BackendState\":\"Running\",\"Self\":{\"DNSName\":\"$host.\"}}"
+	exit 0
+fi
+[ "$1" = serve ] || { echo "fake-tailscale: unsupported: $*" >&2; exit 1; }
+shift
+
+if [ "${1:-}" = status ]; then cat "$conf"; exit 0; fi
+
+https="" target="" off=0
+for a in "$@"; do
+	case "$a" in
+		--https=*) https="${a#*=}" ;;
+		off) off=1 ;;
+		--bg | --yes) ;;
+		*) target="$a" ;;
+	esac
+done
+[ -n "$https" ] || { echo "fake-tailscale: need --https" >&2; exit 1; }
+key="$host:$https"
+if [ "$off" = 1 ]; then
+	jq -e --arg k "$key" '.Web[$k]' "$conf" >/dev/null 2>&1 || exit 1
+	jq --arg k "$key" --arg p "$https" 'del(.Web[$k]) | del(.TCP[$p])' "$conf" >"$conf.tmp"
+else
+	jq --arg k "$key" --arg p "$https" --arg t "$target" \
+		'.TCP[$p] = {HTTPS: true} | .Web[$k] = {Handlers: {"/": {Proxy: $t}}}' "$conf" >"$conf.tmp"
+fi
+mv "$conf.tmp" "$conf"

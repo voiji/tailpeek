@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# End-to-end test of devlink on this Mac, without a real tunnel.
+#
+# It runs the real launchd job and caffeinate, against a fake tailscale CLI (test/fake-tailscale)
+# and a fake dev server (test/fixture). The link check through the tunnel cannot pass here, because
+# the fake tailnet name does not resolve, so the test expects verified=no for it.
+# Run: test/run.sh   (takes about a minute; uses port 5391)
+# check() runs its condition with eval, so shellcheck cannot see where these variables are read.
+# shellcheck disable=SC2034
+set -uo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd -P)"
+devlink="$here/../devlink"
+tmp="$(mktemp -d)"
+export FAKE_TS_DIR="$tmp/ts" XDG_STATE_HOME="$tmp/state" DEVLINK_VERIFY_TRIES=1
+mkdir -p "$FAKE_TS_DIR" "$tmp/bin"
+ln -s "$here/fake-tailscale" "$tmp/bin/tailscale"
+export PATH="$tmp/bin:$PATH"
+cp -R "$here/fixture" "$tmp/project"
+cd "$tmp/project" || exit 1
+
+failures=0
+pass() { echo "  ok    $1"; }
+fail() { echo "  FAIL  $1"; failures=$((failures + 1)); }
+check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
+
+label() { sed -n 's/^label=//p' "$XDG_STATE_HOME"/devlink/*.env 2>/dev/null | head -1; }
+job_pid() { launchctl print "gui/$(id -u)/$1" 2>/dev/null | awk '$1 == "pid" { print $3 }'; }
+cleanup() {
+	local l
+	l="$(label)"
+	[ -z "$l" ] || launchctl bootout "gui/$(id -u)/$l" 2>/dev/null
+	rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+echo "1. devlink starts the server as a launchd job"
+out="$("$devlink" 2>&1)"; code=$?
+check "exit code 2, because the fake link cannot answer" '[ "$code" = 2 ]'
+check "started=yes" 'grep -qx "started=yes" <<<"$out"'
+check "port=5391" 'grep -qx "port=5391" <<<"$out"'
+check "url uses the tailnet name" 'grep -qx "url=https://test-mac.example.ts.net:5391" <<<"$out"'
+check "verified=no" 'grep -qx "verified=no" <<<"$out"'
+lbl="$(label)"; pid="$(job_pid "$lbl")"
+check "launchd runs the job" '[ -n "$pid" ]'
+check "caffeinate runs beside the server" 'pgrep -P "$pid" -x caffeinate >/dev/null'
+check "the tunnel's request (127.0.0.1, tailnet Host) gets 200" \
+	'[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: test-mac.example.ts.net" http://127.0.0.1:5391/@vite/client)" = 200 ]'
+check "another Host gets 403" \
+	'[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: evil.example.com" http://127.0.0.1:5391/)" = 403 ]'
+check "tailscale serve points at 127.0.0.1:5391" 'grep -q "serve --bg --yes --https=5391 http://127.0.0.1:5391" "$FAKE_TS_DIR/calls.log"'
+
+echo "2. a second run finds the running server"
+out="$("$devlink" 2>&1)"
+check "started=no" 'grep -qx "started=no" <<<"$out"'
+
+echo "3. status"
+check "the link is alive" '"$devlink" status | grep -q "port 5391 -> 127.0.0.1:5391 (alive)"'
+
+echo "4. launchd restarts a killed server"
+kill "$(lsof -nP -iTCP:5391 -sTCP:LISTEN -t)"
+for _ in $(seq 1 30); do curl -s -o /dev/null -m 1 http://127.0.0.1:5391/ && break; sleep 1; done
+check "the server answers again" 'curl -s -o /dev/null -m 2 http://127.0.0.1:5391/'
+
+echo "5. after a reboot the link is dead, and devlink brings it back"
+launchctl bootout "gui/$(id -u)/$lbl"; sleep 1
+check "status reports the link as dead" '"$devlink" status | grep -q "(dead"'
+out="$("$devlink" 2>&1)"
+check "started=yes" 'grep -qx "started=yes" <<<"$out"'
+check "the link is alive again" '"$devlink" status | grep -q "(alive)"'
+
+echo "6. stop"
+pid="$(job_pid "$lbl")"
+"$devlink" stop >/dev/null 2>&1; sleep 1
+check "the job is gone" '[ -z "$(job_pid "$lbl")" ]'
+check "caffeinate is gone" '! pgrep -P "$pid" -x caffeinate >/dev/null'
+check "no link is served" '"$devlink" status | grep -q "links: none served"'
+
+echo
+if [ "$failures" = 0 ]; then echo "all checks passed"; else echo "$failures check(s) failed"; exit 1; fi

@@ -1,0 +1,316 @@
+#!/usr/bin/env bash
+# devlink: give the dev server of the current project a private HTTPS link on your tailnet.
+#
+#   devlink [up] [--port N] [--dir PATH] [--restart]   find or start the dev server, serve it, test the link
+#   devlink status [--dir PATH]                         show dev servers in the project and every served link
+#   devlink stop [--port N] [--dir PATH]                stop serving; stop the dev server only if devlink started it
+#
+# Without --port, devlink finds the port itself: it looks for a process that listens on TCP and
+# whose working directory is inside the project. --port skips detection, for when the caller knows.
+# Output ends with key=value lines (project=, port=, started=, log=, url=, verified=, first_render=)
+# so an agent can read them. The exit code is 2 when the link was served but did not answer.
+#
+# A server that devlink starts runs as a launchd job: it survives the agent or terminal that ran
+# devlink, restarts if it crashes, and keeps the Mac awake (caffeinate) while it runs.
+# For a dev script that is plain `vite ...`, the project needs no configuration for devlink.
+#
+# Needs: macOS, Tailscale signed in, lsof, jq, curl. The link works only on devices in your tailnet.
+set -euo pipefail
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/devlink"
+START_TIMEOUT="${DEVLINK_START_TIMEOUT:-90}"
+SLOW_RENDER="${DEVLINK_SLOW_RENDER:-10}"
+VERIFY_TRIES="${DEVLINK_VERIFY_TRIES:-20}"
+
+die() { echo "devlink: $*" >&2; exit 1; }
+say() { echo "devlink: $*" >&2; }
+
+cmd="up"
+case "${1:-}" in up | status | stop) cmd="$1"; shift ;; esac
+
+port="" dir="$PWD" restart=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--port) port="${2:?--port needs a number}"; shift 2 ;;
+		--port=*) port="${1#*=}"; shift ;;
+		--dir) dir="${2:?--dir needs a path}"; shift 2 ;;
+		--dir=*) dir="${1#*=}"; shift ;;
+		--restart) restart=1; shift ;;
+		-h | --help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		*) die "unknown argument: $1 (see devlink --help)" ;;
+	esac
+done
+[ -z "$port" ] || [[ "$port" =~ ^[0-9]+$ ]] || die "--port must be a number, got '$port'"
+
+# The project root is the nearest directory upward that holds a package.json.
+project_root() {
+	local d
+	d="$(cd "$1" && pwd -P)"
+	while [ "$d" != "/" ]; do
+		[ -f "$d/package.json" ] && { echo "$d"; return; }
+		d="$(dirname "$d")"
+	done
+	die "no package.json in $1 or above it"
+}
+
+# Print "pid port" for every TCP listener whose working directory is inside $1.
+listeners_in() {
+	local root="$1" pid="" line cwd
+	lsof -nP -iTCP -sTCP:LISTEN -Fpn 2>/dev/null | while IFS= read -r line; do
+		case "$line" in
+			p*) pid="${line#p}" ;;
+			n*)
+				cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)"
+				case "$cwd/" in "$root"/*) echo "$pid ${line##*:}" ;; esac
+				;;
+		esac
+	done | sort -u -k2,2n
+}
+
+# Like listeners_in, but only dev servers, best first, as "pid port kind".
+# Agent tools (MCP servers, dashboards) also run with their working directory in the project,
+# so a listener there is not proof of a dev server. A Vite server answers /@vite/client.
+# A node, bun or deno process is the next best guess. Anything else is skipped.
+dev_servers_in() {
+	local pid port comm
+	listeners_in "$1" | while read -r pid port; do
+		if [ "$(curl -s -o /dev/null -w '%{http_code}' -m 2 "http://localhost:$port/@vite/client" || true)" = "200" ]; then
+			echo "$pid $port vite"
+		else
+			comm="$(ps -o comm= -p "$pid" 2>/dev/null || true)"
+			case "${comm##*/}" in node | bun | deno) echo "$pid $port ${comm##*/}" ;; esac
+		fi
+	done | awk '{ print ($3 == "vite" ? 0 : 1), $0 }' | sort -s -n -k1,1 | cut -d' ' -f2-
+}
+
+# The process inside the project ($root) that listens on port $1. Port alone is not enough:
+# two servers can share a number, one on 127.0.0.1 and another project's on [::1].
+listener_pid() { listeners_in "$root" | awk -v p="$1" '$2 == p { print $1; exit }'; }
+
+# Does anything answer HTTP on 127.0.0.1:$1? This is the address every devlink tunnel uses.
+answers_on_loopback() { [ "$(curl -s -o /dev/null -w '%{http_code}' -m 3 "http://127.0.0.1:$1/" || true)" != "000" ]; }
+
+tailnet_host() {
+	local json
+	json="$(tailscale status --json 2>/dev/null)" || die "Tailscale is not running. Start it (the Tailscale app, or 'tailscale up') and sign in."
+	[ "$(jq -r .BackendState <<<"$json")" = "Running" ] || die "Tailscale is not connected (state: $(jq -r .BackendState <<<"$json"))."
+	jq -r '.Self.DNSName | rtrimstr(".")' <<<"$json"
+}
+
+# Every served link as "https-port target-port". Tailscale keeps these across reboots,
+# but a launchd job loaded by devlink does not survive one, so a link can outlive its server.
+served_links() {
+	tailscale serve status --json 2>/dev/null | jq -r '
+		(.Web // {}) | to_entries[] | (.key | split(":") | last) as $p
+		| (.value.Handlers // {})[] | .Proxy // empty
+		| "\($p) \(capture(":(?<t>[0-9]+)") .t)"' 2>/dev/null || true
+}
+
+package_manager() {
+	if [ -f "$1/pnpm-lock.yaml" ]; then echo pnpm
+	elif [ -f "$1/bun.lock" ] || [ -f "$1/bun.lockb" ]; then echo bun
+	elif [ -f "$1/yarn.lock" ]; then echo yarn
+	else echo npm
+	fi
+}
+
+# Remove the launchd job $1, if it exists. Removing it ends the server and stops the restarts.
+job_remove() { launchctl bootout "gui/$(id -u)/$1" 2>/dev/null; }
+
+state_file() { echo "$STATE_DIR/$(printf '%s' "$1" | shasum | cut -c1-12).env"; }
+state_get() { [ -f "$1" ] && sed -n "s/^$2=//p" "$1" | tail -1 || true; }
+
+start_server() {
+	local root="$1" host="$2" pm log state script extra='[]'
+	script="$(jq -r '.scripts.dev // empty' "$root/package.json")"
+	[ -n "$script" ] || die "package.json in $root has no \"dev\" script"
+	pm="$(package_manager "$root")"
+	# A plain Vite dev script gets --host 127.0.0.1 from devlink, so the project needs no
+	# configuration: by default Node on macOS binds only [::1], and the tunnel connects to 127.0.0.1.
+	# A script that sets --host itself, or is not Vite, is left as it is.
+	if [[ "$script" =~ ^vite([[:space:]]|$) ]] && [[ "$script" != *--host* ]]; then
+		if [ "$pm" = npm ]; then extra='["--", "--host", "127.0.0.1"]'; else extra='["--host", "127.0.0.1"]'; fi
+	fi
+	mkdir -p "$STATE_DIR"
+	state="$(state_file "$root")"
+	log="${state%.env}.log"
+	say "starting '$pm run dev $(jq -r 'join(" ")' <<<"$extra")' in $root (log: $log)"
+	: >"$log"
+	# The server must outlive the shell or agent that ran devlink. A detached child is not enough:
+	# an agent harness that ends a session kills the processes it spawned, even in their own
+	# session. So launchd runs the server as a job of its own, and restarts it if it exits, until
+	# 'devlink stop' removes the job. The job is a plist, not 'launchctl submit': submit jobs run
+	# at background priority, and Vite then took 89 s to start instead of 2 s.
+	# caffeinate keeps the Mac awake for exactly as long as the server runs (-s only on AC power).
+	# launchd passes no environment, so PATH and HOME go in explicitly. Vite reads the internal
+	# __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS to allow the tailnet name; DEVLINK_HOST is there for
+	# projects that prefer to set server.allowedHosts themselves.
+	local label plist
+	label="dev.devlink.$(basename "${state%.env}")"
+	plist="${state%.env}.plist"
+	jq -n --arg label "$label" --arg root "$root" --arg pm "$pm" --arg log "$log" --arg host "$host" \
+		--arg home "$HOME" --arg path "$PATH" --argjson extra "$extra" '{
+			Label: $label,
+			ProgramArguments: (["/usr/bin/caffeinate", "-is", "/bin/sh", "-c", "exec \"$0\" run dev \"$@\"", $pm] + $extra),
+			WorkingDirectory: $root,
+			EnvironmentVariables: { HOME: $home, PATH: $path, DEVLINK_HOST: $host,
+				__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: $host },
+			StandardOutPath: $log, StandardErrorPath: $log,
+			RunAtLoad: true, KeepAlive: true, ThrottleInterval: 5,
+			ProcessType: "Interactive"
+		}' | plutil -convert xml1 -o "$plist" -
+	job_remove "$label" || true
+	launchctl bootstrap "gui/$(id -u)" "$plist" || die "launchd refused the job (plist: $plist)"
+	printf 'root=%s\nlabel=%s\nlog=%s\n' "$root" "$label" "$log" >"$state"
+
+	local waited=0 found
+	while [ "$waited" -lt "$START_TIMEOUT" ]; do
+		found="$(dev_servers_in "$root" | head -1)"
+		[ -n "$found" ] && { echo "$found"; return; }
+		sleep 1; waited=$((waited + 1))
+	done
+	# Remove the job, or launchd keeps restarting a server that cannot start.
+	job_remove "$label" || true
+	rm -f "$state"
+	tail -20 "$log" >&2
+	die "no dev server listened within ${START_TIMEOUT}s (raise DEVLINK_START_TIMEOUT if it is slow)"
+}
+
+# Print why the tunnel cannot reach the server on port $1 under host name $2, or nothing if it can.
+# The tunnel connects to 127.0.0.1 with the tailnet name as Host, so test exactly that.
+# Print the reason code first: "000 ..." or "403 ...".
+tunnel_problem() {
+	local code
+	# /@vite/client, not /: the first render of a page after a cold start can take many seconds,
+	# and a timeout here would look like an unreachable server. Vite checks the host on every path.
+	code="$(curl -s -o /dev/null -w '%{http_code}' -m 15 -H "Host: $2" "http://127.0.0.1:$1/@vite/client" || true)"
+	case "$code" in
+		000) echo "000 the dev server on port $1 does not answer on 127.0.0.1 (Node on macOS binds only [::1] by default)" ;;
+		403) echo "403 the dev server on port $1 blocks the host $2 (Vite allowedHosts)" ;;
+	esac
+}
+
+# Request $1 through the real tunnel until it answers, then time a render of /.
+# Prints "verified=yes|no" and "first_render=<seconds>|none".
+verify_link() {
+	local url="$1" kind="$2" path=/ code=""
+	[ "$kind" = vite ] && path=/@vite/client
+	# The first HTTPS request on a new tailnet port can wait for a certificate, so retry.
+	for _ in $(seq 1 "$VERIFY_TRIES"); do
+		code="$(curl -s -o /dev/null -w '%{http_code}' -m 10 "$url$path" || true)"
+		case "$code" in 000 | 502 | 503 | 504) sleep 1 ;; *) break ;; esac
+	done
+	case "$code" in
+		000 | 502 | 503 | 504)
+			say "the link does not answer (last status $code). If tailscale printed a link to enable Serve or HTTPS, open it, then run devlink again."
+			echo "verified=no"; echo "first_render=none"; return 1 ;;
+	esac
+	# A render of / also warms the page up, so the first visit from the phone is fast.
+	local t
+	t="$(curl -s -o /dev/null -w '%{http_code} %{time_total}' -m 300 "$url/" || true)"
+	echo "verified=yes"
+	echo "first_render=$(printf '%.1f' "${t#* }")s"
+	[ "${t%% *}" = 200 ] || say "the home page returned ${t%% *}; look at the log"
+	awk -v t="${t#* }" -v s="$SLOW_RENDER" 'BEGIN { exit !(t > s) }' &&
+		say "the first render took ${t#* }s (over ${SLOW_RENDER}s). Look for a slow import, such as a whole icon library."
+	return 0
+}
+
+root="$(project_root "$dir")"
+
+case "$cmd" in
+status)
+	echo "project: $root"
+	found="$(dev_servers_in "$root")"
+	if [ -n "$found" ]; then echo "$found" | while read -r p n k; do echo "dev server: pid $p, port $n ($k)"; done
+	else echo "dev server: none running"; fi
+	links="$(served_links)"
+	if [ -z "$links" ]; then echo "links: none served"; fi
+	echo "$links" | while read -r https target; do
+		[ -n "$https" ] || continue
+		if answers_on_loopback "$target"; then echo "link: https port $https -> 127.0.0.1:$target (alive)"
+		else echo "link: https port $https -> 127.0.0.1:$target (dead: nothing answers; 'devlink stop --port $https' removes it)"; fi
+	done
+	;;
+
+stop)
+	# Work from the saved state too: the server may be dead while the job and the tunnel remain.
+	state="$(state_file "$root")"
+	[ -n "$port" ] || port="$(dev_servers_in "$root" | head -1 | cut -d' ' -f2)"
+	saved_port="$(state_get "$state" port)"
+	[ -n "$port" ] || [ -n "$saved_port" ] || [ -f "$state" ] || die "no dev server found in $root; pass --port"
+	# Turn off the saved port too: a server that launchd restarted can come back on a new port,
+	# and the link to the old one would stay behind, dead.
+	for p in $(printf '%s\n' "$port" "$saved_port" | grep . | sort -u); do
+		tailscale serve --https="$p" off >/dev/null 2>&1 && say "stopped serving port $p" || say "port $p was not served"
+	done
+	if [ -f "$state" ]; then
+		# Stop only what devlink started: removing the launchd job ends that server and stops
+		# launchd from restarting it. A server you started yourself is not a job and stays up.
+		label="$(state_get "$state" label)"
+		if [ -n "$label" ] && job_remove "$label"; then
+			say "stopped the dev server that devlink started"
+		fi
+		rm -f "$state"
+	fi
+	;;
+
+up)
+	host="$(tailnet_host)"
+	state="$(state_file "$root")"
+	old_port="$(state_get "$state" port)"
+	started=no kind=""
+	if [ -z "$port" ]; then
+		found="$(dev_servers_in "$root")"
+		[ "$(echo "$found" | grep -c .)" -gt 1 ] && say "several dev servers in $root, using the first: $(echo "$found" | tr '\n' ';')"
+		port="$(echo "$found" | head -1 | cut -d' ' -f2)"
+		kind="$(echo "$found" | head -1 | cut -d' ' -f3)"
+	else
+		[ -n "$(listener_pid "$port")" ] || die "no process inside $root listens on port $port"
+		kind="$(dev_servers_in "$root" | awk -v p="$port" '$2 == p { print $3; exit }')"
+	fi
+
+	problem=""
+	[ -z "$port" ] || problem="$(tunnel_problem "$port" "$host")"
+	if [ -n "$problem" ]; then
+		[ "$restart" = 1 ] || die "${problem#* }. Run 'devlink --restart' to restart it under devlink."
+		say "restarting the dev server on port $port"
+		# A devlink job must be removed, not killed: launchd would restart it unchanged.
+		label="$(state_get "$state" label)"
+		[ -z "$label" ] || job_remove "$label" || true
+		kill "$(listener_pid "$port")" 2>/dev/null || true
+		sleep 1
+		port=""
+	fi
+
+	if [ -z "$port" ]; then
+		found="$(start_server "$root" "$host")"
+		port="$(cut -d' ' -f2 <<<"$found")" kind="$(cut -d' ' -f3 <<<"$found")"
+		echo "port=$port" >>"$state"
+		started=yes
+		problem="$(tunnel_problem "$port" "$host")"
+		case "$problem" in
+			"") ;;
+			000*) die "${problem#* }. The dev script is not plain 'vite', so devlink cannot add --host 127.0.0.1. Make the dev server listen on 127.0.0.1." ;;
+			403*) die "${problem#* }. Vite ignored __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS, a Vite internal that may have changed. Set server.allowedHosts from process.env.DEVLINK_HOST in the Vite config." ;;
+		esac
+	fi
+
+	# After a reboot or a port change, the old link of this project points at nothing. Remove it.
+	if [ -n "$old_port" ] && [ "$old_port" != "$port" ] && ! answers_on_loopback "$old_port"; then
+		tailscale serve --https="$old_port" off >/dev/null 2>&1 && say "removed the dead link on port $old_port"
+	fi
+
+	# Output goes to stderr, not /dev/null: if Serve or HTTPS is not enabled on the tailnet yet,
+	# tailscale prints a link to enable it, and the caller must see that link.
+	tailscale serve --bg --yes --https="$port" "http://127.0.0.1:$port" >&2
+	url="https://$host:$port"
+	echo "project=$root"
+	echo "port=$port"
+	echo "started=$started"
+	log="$(state_get "$state" log)"
+	[ -z "$log" ] || echo "log=$log"
+	echo "url=$url"
+	verify_link "$url" "$kind" || exit 2
+	;;
+esac
