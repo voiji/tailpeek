@@ -4,6 +4,7 @@
 #   devlink [up] [--port N] [--dir PATH] [--restart]   find or start the dev server, serve it, test the link
 #   devlink status [--dir PATH]                         show dev servers in the project and every served link
 #   devlink stop [--port N] [--dir PATH]                stop serving; stop the dev server only if devlink started it
+#   devlink update                                      install the latest devlink and /devlink skill
 #
 # Without --port, devlink finds the port itself: it looks for a process that listens on TCP and
 # whose working directory is inside the project. --port skips detection, for when the caller knows.
@@ -25,6 +26,14 @@ VERIFY_TRIES="${DEVLINK_VERIFY_TRIES:-20}"
 die() { echo "devlink: $*" >&2; exit 1; }
 say() { echo "devlink: $*" >&2; }
 
+# Tailscale from the App Store puts no tailscale command on the PATH; its CLI is inside the app.
+TAILSCALE="$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)"
+tailscale() { [ -x "$TAILSCALE" ] || die "Tailscale is not installed. Get it from https://tailscale.com/download"; "$TAILSCALE" "$@"; }
+
+if [ "${1:-}" = update ]; then
+	exec bash -c "$(curl -fsSL "${DEVLINK_RAW:-https://raw.githubusercontent.com/wporoslo/devlink/main}/install.sh")"
+fi
+
 cmd="up"
 case "${1:-}" in up | status | stop) cmd="$1"; shift ;; esac
 
@@ -36,7 +45,7 @@ while [ $# -gt 0 ]; do
 		--dir) dir="${2:?--dir needs a path}"; shift 2 ;;
 		--dir=*) dir="${1#*=}"; shift ;;
 		--restart) restart=1; shift ;;
-		-h | --help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		-h | --help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 		*) die "unknown argument: $1 (see devlink --help)" ;;
 	esac
 done

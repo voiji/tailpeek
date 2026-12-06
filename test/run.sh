@@ -34,6 +34,21 @@ cleanup() {
 }
 trap cleanup EXIT
 
+echo "0. the one-line installer, piped as from curl"
+home="$tmp/home"; mkdir -p "$home"
+inst="$(HOME="$home" CLAUDE_CONFIG_DIR="" SHELL=/bin/zsh PATH="/usr/bin:/bin:$(dirname "$(command -v jq)")" \
+	DEVLINK_RAW="file://$here/.." bash <"$here/../install.sh" 2>&1)"; code=$?
+check "the installer exits 0" '[ "$code" = 0 ]'
+check "the script is in ~/.local/bin and runs" '[ -x "$home/.local/bin/devlink" ] && "$home/.local/bin/devlink" --help >/dev/null'
+check "it is a copy, not a link" '[ ! -L "$home/.local/bin/devlink" ]'
+check "the skill is in ~/.claude/skills/devlink" 'cmp -s "$home/.claude/skills/devlink/SKILL.md" "$here/../skills/devlink/SKILL.md"'
+check "the installer adds .local/bin to the PATH in .zshrc, once" '[ "$(grep -c "added by the devlink installer" "$home/.zshrc")" = 1 ]'
+HOME="$home" CLAUDE_CONFIG_DIR="" SHELL=/bin/zsh PATH="/usr/bin:/bin:$(dirname "$(command -v jq)")" \
+	DEVLINK_RAW="file://$here/.." bash <"$here/../install.sh" >/dev/null 2>&1
+check "a second run does not add the PATH line again" '[ "$(grep -c "added by the devlink installer" "$home/.zshrc")" = 1 ]'
+HOME="$home" CLAUDE_CONFIG_DIR="" bash -s -- --uninstall <"$here/../install.sh" >/dev/null 2>&1
+check "--uninstall removes the script and the skill" '[ ! -e "$home/.local/bin/devlink" ] && [ ! -e "$home/.claude/skills/devlink" ]'
+
 echo "1. devlink starts the server as a launchd job"
 out="$("$devlink" 2>&1)"; code=$?
 check "exit code 2, because the fake link cannot answer" '[ "$code" = 2 ]'

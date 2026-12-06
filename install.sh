@@ -1,41 +1,115 @@
 #!/usr/bin/env bash
-# Install devlink by linking it from this checkout, so a `git pull` here updates it.
+# Install devlink in one go:
 #
-#   ./install.sh             link the script into ~/.local/bin and the /devlink command into Claude Code
-#   ./install.sh --uninstall remove both links
+#   curl -fsSL https://raw.githubusercontent.com/wporoslo/devlink/main/install.sh | bash
 #
-# The command goes to $CLAUDE_CONFIG_DIR/commands if that variable is set, else ~/.claude/commands.
+# It installs jq with Homebrew if it is missing, puts the devlink script in ~/.local/bin, installs
+# the /devlink skill for Claude Code, adds ~/.local/bin to your PATH, and offers to install Tailscale.
+# Run it again at any time to update (or run 'devlink update'). To remove devlink:
+#
+#   curl -fsSL https://raw.githubusercontent.com/wporoslo/devlink/main/install.sh | bash -s -- --uninstall
+#
+# From a checkout, ./install.sh links the files instead of copying them, so edits take effect at once.
+# The skill goes to $CLAUDE_CONFIG_DIR/skills if that variable is set, else ~/.claude/skills.
 set -euo pipefail
 
-here="$(cd "$(dirname "$0")" && pwd -P)"
+raw="${DEVLINK_RAW:-https://raw.githubusercontent.com/wporoslo/devlink/main}"
 bin_dir="$HOME/.local/bin"
-cmd_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands"
+claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+skill_dir="$claude_dir/skills/devlink"
+old_command="$claude_dir/commands/devlink.md"
 
-link() {
-	local src="$1" dst="$2"
-	mkdir -p "$(dirname "$dst")"
-	if [ -e "$dst" ] && [ ! -L "$dst" ]; then
-		# A real file is in the way. Keep it unless it is identical to ours.
-		cmp -s "$src" "$dst" || { echo "install: $dst exists and differs from $src. Move it away first." >&2; exit 1; }
+say() { echo "devlink install: $*"; }
+die() { echo "devlink install: $*" >&2; exit 1; }
+
+# A checkout next to this file means link mode. Piped from curl, BASH_SOURCE is not a file.
+here=""
+if [ -f "${BASH_SOURCE[0]:-}" ] && [ -f "$(dirname "${BASH_SOURCE[0]}")/devlink" ]; then
+	here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+fi
+
+# Ask a yes/no question on the terminal. With no terminal (an agent, CI), the answer is no.
+ask() {
+	[ -r /dev/tty ] && [ -w /dev/tty ] || return 1
+	local reply
+	printf 'devlink install: %s [Y/n] ' "$1" >/dev/tty
+	read -r reply </dev/tty || return 1
+	case "$reply" in "" | y | Y | yes) return 0 ;; *) return 1 ;; esac
+}
+
+# Put the file $1 (a path in the repository) at $2: a link in link mode, a download otherwise.
+place() {
+	mkdir -p "$(dirname "$2")"
+	if [ -n "$here" ]; then
+		ln -sfn "$here/$1" "$2"
+	else
+		local tmp="$2.download"
+		curl -fsSL "$raw/$1" -o "$tmp" || { rm -f "$tmp"; die "could not download $raw/$1"; }
+		[ -L "$2" ] && rm "$2"
+		mv "$tmp" "$2"
 	fi
-	ln -sfn "$src" "$dst"
-	echo "linked $dst -> $src"
 }
 
 if [ "${1:-}" = "--uninstall" ]; then
-	for f in "$bin_dir/devlink" "$cmd_dir/devlink.md"; do
-		[ -L "$f" ] && rm "$f" && echo "removed $f"
-	done
+	rm -f "$bin_dir/devlink" && say "removed $bin_dir/devlink"
+	rm -rf "$skill_dir" && say "removed $skill_dir"
+	[ ! -L "$old_command" ] || rm "$old_command"
+	say "devlink stays running for any project you did not stop. Run 'devlink stop' in it first if you want."
 	exit 0
 fi
 
-[ "$(uname -s)" = Darwin ] || { echo "install: devlink needs macOS (it runs the dev server with launchd)." >&2; exit 1; }
+[ "$(uname -s)" = Darwin ] || die "devlink needs macOS, because it runs the dev server with launchd."
 
-link "$here/devlink" "$bin_dir/devlink"
-link "$here/commands/devlink.md" "$cmd_dir/devlink.md"
+# 1. jq
+if ! command -v jq >/dev/null; then
+	command -v brew >/dev/null || die "devlink needs jq. Install Homebrew (https://brew.sh) or jq, then run this again."
+	say "installing jq with Homebrew"
+	brew install jq >/dev/null
+fi
 
-missing=""
-for tool in tailscale jq curl lsof; do command -v "$tool" >/dev/null || missing="$missing $tool"; done
-[ -z "$missing" ] || echo "install: also install:$missing (for example with Homebrew)."
-case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "install: add $bin_dir to your PATH." ;; esac
-echo "done. Run 'devlink' in a project, or '/devlink' in Claude Code."
+# 2. The script and the skill
+place devlink "$bin_dir/devlink"
+chmod +x "$bin_dir/devlink"
+say "installed $bin_dir/devlink"
+place skills/devlink/SKILL.md "$skill_dir/SKILL.md"
+say "installed the /devlink skill in $skill_dir"
+# Earlier versions installed a command file. The skill replaces it.
+if [ -L "$old_command" ] || { [ -f "$old_command" ] && grep -q 'devlink' "$old_command"; }; then
+	rm "$old_command" && say "removed the old command file $old_command"
+fi
+
+# 3. PATH
+case ":$PATH:" in
+	*":$bin_dir:"*) ;;
+	*)
+		case "${SHELL##*/}" in
+			zsh) rc="$HOME/.zshrc" ;;
+			bash) rc="$HOME/.bash_profile" ;;
+			*) rc="" ;;
+		esac
+		line='export PATH="$HOME/.local/bin:$PATH"  # added by the devlink installer'
+		if [ -n "$rc" ]; then
+			grep -qF "$line" "$rc" 2>/dev/null || printf '\n%s\n' "$line" >>"$rc"
+			say "added ~/.local/bin to your PATH in $rc. Open a new terminal to use devlink."
+		else
+			say "add $bin_dir to your PATH."
+		fi
+		;;
+esac
+
+# 4. Tailscale
+if command -v tailscale >/dev/null || [ -d /Applications/Tailscale.app ]; then
+	say "Tailscale is installed"
+elif command -v brew >/dev/null && ask "Tailscale is not installed. Install it now with Homebrew?"; then
+	brew install --cask tailscale
+else
+	say "install Tailscale from https://tailscale.com/download (or: brew install --cask tailscale)"
+fi
+
+cat <<'EOF'
+
+devlink is ready. Next:
+  1. Open Tailscale on this Mac and sign in.
+  2. Install Tailscale on your phone and sign in to the same account.
+  3. In a project, run: devlink    (or /devlink in Claude Code)
+EOF

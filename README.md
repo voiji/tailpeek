@@ -29,16 +29,28 @@ For a dev script that is plain `vite ...`, the project needs no configuration. d
 
 ## Install
 
-You need macOS, [Tailscale](https://tailscale.com/download) on the Mac and on your phone, and `jq`.
-
 ```sh
-brew install jq
-git clone https://github.com/wporoslo/devlink.git
-cd devlink
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/wporoslo/devlink/main/install.sh | bash
 ```
 
-`install.sh` links the script into `~/.local/bin` and the `/devlink` command into Claude Code. Because these are links, a `git pull` in the checkout updates both. `./install.sh --uninstall` removes them.
+This one command sets up everything:
+
+1. It installs `jq` with Homebrew, if `jq` is missing.
+2. It puts the `devlink` script in `~/.local/bin`, and adds that folder to your `PATH` if needed.
+3. It installs the `/devlink` skill for Claude Code.
+4. If Tailscale is missing, it offers to install it with Homebrew.
+
+Then open Tailscale on the Mac and sign in. Install Tailscale on your phone and sign in to the same account.
+
+To update, run `devlink update`. To remove devlink:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wporoslo/devlink/main/install.sh | bash -s -- --uninstall
+```
+
+If you only want the skill for your coding agent, use [skills.sh](https://skills.sh): `npx skills add wporoslo/devlink`. On first use, the skill asks you for permission and then installs the `devlink` command.
+
+To work on devlink itself, clone the repository and run `./install.sh` in it. From a checkout, the installer links the files, so your edits take effect at once.
 
 ## Use
 
@@ -48,6 +60,7 @@ devlink --port 5173     # use this port, skip detection
 devlink status          # dev servers in the project, and every served link: alive or dead
 devlink stop            # stop serving; stop the server only if devlink started it
 devlink --restart       # restart a running server under devlink
+devlink update          # install the latest devlink and /devlink skill
 ```
 
 In Claude Code, `/devlink` runs the script and replies with the link. It accepts the same words: `/devlink status`, `/devlink stop`, `/devlink 5173`.
@@ -72,7 +85,7 @@ A Vite dev server serves your source files from `/src`. A public tunnel without 
 test/run.sh
 ```
 
-The test runs the real launchd job and caffeinate, against a fake `tailscale` command and a small fake dev server. It takes about 30 seconds and uses port 5391.
+The test runs the installer the way `curl | bash` runs it, with a temporary home folder. Then it runs the real launchd job and caffeinate, against a fake `tailscale` command and a small fake dev server. It takes about 30 seconds and uses port 5391.
 
 ## License
 
