@@ -9,7 +9,10 @@ host="test-mac.example.ts.net"
 echo "$*" >>"$dir/calls.log"
 
 if [ "$1 ${2:-}" = "status --json" ]; then
-	echo "{\"BackendState\":\"Running\",\"Self\":{\"DNSName\":\"$host.\"}}"
+	# FAKE_TS_NO_PHONE=1 leaves the phone out of the tailnet, for the doctor test.
+	peer='"Peer":{"p1":{"OS":"iOS","Online":true,"HostName":"Test Phone"}},'
+	[ -z "${FAKE_TS_NO_PHONE:-}" ] || peer=""
+	echo "{\"BackendState\":\"Running\",$peer\"CertDomains\":[\"$host\"],\"Self\":{\"DNSName\":\"$host.\"}}"
 	exit 0
 fi
 [ "$1" = serve ] || { echo "fake-tailscale: unsupported: $*" >&2; exit 1; }

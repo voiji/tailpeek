@@ -9,6 +9,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/wporoslo/devlink/main/install.sh | bash -s -- --uninstall
 #
+# --no-skill skips the skill: the /devlink skill passes it when skills.sh installed the skill already.
 # From a checkout, ./install.sh links the files instead of copying them, so edits take effect at once.
 # The skill goes to $CLAUDE_CONFIG_DIR/skills if that variable is set, else ~/.claude/skills.
 set -euo pipefail
@@ -50,6 +51,9 @@ place() {
 	fi
 }
 
+no_skill=0
+[ "${1:-}" != "--no-skill" ] || no_skill=1
+
 if [ "${1:-}" = "--uninstall" ]; then
 	rm -f "$bin_dir/devlink" && say "removed $bin_dir/devlink"
 	rm -rf "$skill_dir" && say "removed $skill_dir"
@@ -71,8 +75,10 @@ fi
 place devlink "$bin_dir/devlink"
 chmod +x "$bin_dir/devlink"
 say "installed $bin_dir/devlink"
-place skills/devlink/SKILL.md "$skill_dir/SKILL.md"
-say "installed the /devlink skill in $skill_dir"
+if [ "$no_skill" = 0 ]; then
+	place skills/devlink/SKILL.md "$skill_dir/SKILL.md"
+	say "installed the /devlink skill in $skill_dir"
+fi
 # Earlier versions installed a command file. The skill replaces it.
 if [ -L "$old_command" ] || { [ -f "$old_command" ] && grep -q 'devlink' "$old_command"; }; then
 	rm "$old_command" && say "removed the old command file $old_command"
@@ -106,10 +112,12 @@ else
 	say "install Tailscale from https://tailscale.com/download (or: brew install --cask tailscale)"
 fi
 
-cat <<'EOF'
-
-devlink is ready. Next:
-  1. Open Tailscale on this Mac and sign in.
-  2. Install Tailscale on your phone and sign in to the same account.
-  3. In a project, run: devlink    (or /devlink in Claude Code)
-EOF
+# 5. What is left for the user. doctor prints ok= and todo= lines and exits 1 if a todo remains.
+echo
+if PATH="$bin_dir:$PATH" "$bin_dir/devlink" doctor; then
+	echo
+	echo "devlink is ready. In a project, run: devlink    (or /devlink in Claude Code)"
+else
+	echo
+	echo "devlink is installed. Do the todo= steps above, then run devlink in a project."
+fi

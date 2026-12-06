@@ -39,6 +39,7 @@ home="$tmp/home"; mkdir -p "$home"
 inst="$(HOME="$home" CLAUDE_CONFIG_DIR="" SHELL=/bin/zsh PATH="/usr/bin:/bin:$(dirname "$(command -v jq)")" \
 	DEVLINK_RAW="file://$here/.." bash <"$here/../install.sh" 2>&1)"; code=$?
 check "the installer exits 0" '[ "$code" = 0 ]'
+check "the installer ends with the doctor lines" 'grep -q "^ok=macOS" <<<"$inst"'
 check "the script is in ~/.local/bin and runs" '[ -x "$home/.local/bin/devlink" ] && "$home/.local/bin/devlink" --help >/dev/null'
 check "it is a copy, not a link" '[ ! -L "$home/.local/bin/devlink" ]'
 check "the skill is in ~/.claude/skills/devlink" 'cmp -s "$home/.claude/skills/devlink/SKILL.md" "$here/../skills/devlink/SKILL.md"'
@@ -48,6 +49,9 @@ HOME="$home" CLAUDE_CONFIG_DIR="" SHELL=/bin/zsh PATH="/usr/bin:/bin:$(dirname "
 check "a second run does not add the PATH line again" '[ "$(grep -c "added by the devlink installer" "$home/.zshrc")" = 1 ]'
 HOME="$home" CLAUDE_CONFIG_DIR="" bash -s -- --uninstall <"$here/../install.sh" >/dev/null 2>&1
 check "--uninstall removes the script and the skill" '[ ! -e "$home/.local/bin/devlink" ] && [ ! -e "$home/.claude/skills/devlink" ]'
+HOME="$home" CLAUDE_CONFIG_DIR="" SHELL=/bin/zsh PATH="/usr/bin:/bin:$(dirname "$(command -v jq)")" \
+	DEVLINK_RAW="file://$here/.." bash -s -- --no-skill <"$here/../install.sh" >/dev/null 2>&1
+check "--no-skill installs the script but not the skill" '[ -x "$home/.local/bin/devlink" ] && [ ! -e "$home/.claude/skills/devlink" ]'
 
 echo "1. devlink starts the server as a launchd job"
 out="$("$devlink" 2>&1)"; code=$?
@@ -90,6 +94,13 @@ pid="$(job_pid "$lbl")"
 check "the job is gone" '[ -z "$(job_pid "$lbl")" ]'
 check "caffeinate is gone" '! pgrep -P "$pid" -x caffeinate >/dev/null'
 check "no link is served" '"$devlink" status | grep -q "links: none served"'
+
+echo "7. doctor"
+out="$("$devlink" doctor)"; code=$?
+check "with a phone on the tailnet, no todo and exit 0" '[ "$code" = 0 ] && ! grep -q "^todo=" <<<"$out"'
+check "it names the phone" 'grep -qx "ok=a phone is on your tailnet: Test Phone" <<<"$out"'
+out="$(FAKE_TS_NO_PHONE=1 "$devlink" doctor)"; code=$?
+check "without a phone, exit 1 and a todo to install Tailscale on it" '[ "$code" = 1 ] && grep -q "^todo=install Tailscale on your phone" <<<"$out"'
 
 echo
 if [ "$failures" = 0 ]; then echo "all checks passed"; else echo "$failures check(s) failed"; exit 1; fi

@@ -39,8 +39,9 @@ This one command sets up everything:
 2. It puts the `devlink` script in `~/.local/bin`, and adds that folder to your `PATH` if needed.
 3. It installs the `/devlink` skill for Claude Code.
 4. If Tailscale is missing, it offers to install it with Homebrew.
+5. It runs `devlink doctor`, which prints one line per prerequisite: `ok=` when it is done, `todo=` when it needs you.
 
-Then open Tailscale on the Mac and sign in. Install Tailscale on your phone and sign in to the same account.
+The `todo=` lines are the steps that only you can do, such as signing in to Tailscale or installing it on your phone. Run `devlink doctor` again at any time to see what is left.
 
 To update, run `devlink update`. To remove devlink:
 
@@ -48,7 +49,7 @@ To update, run `devlink update`. To remove devlink:
 curl -fsSL https://raw.githubusercontent.com/wporoslo/devlink/main/install.sh | bash -s -- --uninstall
 ```
 
-If you only want the skill for your coding agent, use [skills.sh](https://skills.sh): `npx skills add wporoslo/devlink`. On first use, the skill asks you for permission and then installs the `devlink` command.
+If you start from your coding agent, install the skill from [skills.sh](https://skills.sh): `npx skills add wporoslo/devlink`. Then type `/devlink setup`. The agent runs the installer, and your permission settings decide if it asks you first. Then it shows you the `todo=` lines that are left.
 
 To work on devlink itself, clone the repository and run `./install.sh` in it. From a checkout, the installer links the files, so your edits take effect at once.
 
@@ -61,9 +62,10 @@ devlink status          # dev servers in the project, and every served link: ali
 devlink stop            # stop serving; stop the server only if devlink started it
 devlink --restart       # restart a running server under devlink
 devlink update          # install the latest devlink and /devlink skill
+devlink doctor          # what is set up (ok=) and what is left for you (todo=)
 ```
 
-In Claude Code, `/devlink` runs the script and replies with the link. It accepts the same words: `/devlink status`, `/devlink stop`, `/devlink 5173`.
+In Claude Code, `/devlink` runs the script and replies with the link. It accepts the same words: `/devlink status`, `/devlink stop`, `/devlink doctor`, `/devlink 5173`. `/devlink setup` installs devlink if it is missing.
 
 The first time, Tailscale can ask you to enable Serve and HTTPS for your tailnet. It prints a link. Open it, enable both, and run `devlink` again.
 

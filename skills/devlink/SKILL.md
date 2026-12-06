@@ -1,8 +1,8 @@
 ---
 name: devlink
 description: Give the current project's dev server a private live link on the tailnet, to open on a phone or another device. Use when the user asks for a live link, a preview on their phone, or to share the dev server with their own devices.
-argument-hint: '[port] | status | stop | restart'
-allowed-tools: Bash(devlink:*), Bash(lsof:*), Bash(tailscale status:*)
+argument-hint: '[port] | status | stop | restart | doctor | setup'
+allowed-tools: Bash(devlink:*), Bash(command -v devlink), Bash(lsof:*), Bash(tailscale status:*)
 ---
 
 Run the `devlink` command for the project in the current working directory. Arguments: `$ARGUMENTS`
@@ -13,12 +13,26 @@ How to map the arguments:
 - A number: run `devlink --port <number>`.
 - `status` or `stop`: run `devlink status` or `devlink stop`.
 - `restart`: run `devlink --restart`.
+- `doctor`: run `devlink doctor`.
+- `setup`: do only the setup below, then stop.
 
-If `command -v devlink` finds nothing, devlink is not installed. Ask the user for permission to install it. If they agree, run this command, then continue:
+## Setup
+
+First, run `command -v devlink`. If it finds nothing, devlink is not installed. Then install it with this command:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wporoslo/devlink/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/wporoslo/devlink/main/install.sh | bash -s -- --no-skill
 ```
+
+`--no-skill` tells the installer that this skill is installed already. You do not need to ask first. Your permission settings decide: either the command runs, or the user approves it. If the user declines, give them the command so that they can run it themselves, and stop.
+
+The installer installs the `devlink` command and `jq`. It cannot install Tailscale without the user, because that needs their password. It ends with the output of `devlink doctor`: one `ok=` or `todo=` line per prerequisite.
+
+After an install, run `$HOME/.local/bin/devlink` by its full path in this session, because your shell does not have the new `PATH` yet.
+
+If any `todo=` line remains, show each one to the user as a short list of steps, and stop. Do not try to do these steps yourself, because they need the user: a sign-in, a password, or their phone. When the user says that they are done, run `devlink doctor` again.
+
+## Run
 
 Rules:
 
