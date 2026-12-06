@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A stand-in for the tailscale CLI, enough for devlink: status, and serve on/off/status.
+# A stand-in for the tailscale CLI, enough for tailpeek: status, and serve on/off/status.
 # It keeps the serve configuration in $FAKE_TS_DIR/serve.json, in the shape tailscale prints.
 set -euo pipefail
 dir="${FAKE_TS_DIR:?}"

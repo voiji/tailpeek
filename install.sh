@@ -1,30 +1,29 @@
 #!/usr/bin/env bash
-# Install devlink in one go:
+# Install tailpeek in one go:
 #
-#   curl -fsSL https://raw.githubusercontent.com/wporoslo/devlink/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/voiji/tailpeek/main/install.sh | bash
 #
-# It installs jq with Homebrew if it is missing, puts the devlink script in ~/.local/bin, installs
-# the /devlink skill for Claude Code, adds ~/.local/bin to your PATH, and offers to install Tailscale.
-# Run it again at any time to update. To remove devlink:
+# It installs jq with Homebrew if it is missing, puts the tailpeek script in ~/.local/bin, installs
+# the /tailpeek skill for Claude Code, adds ~/.local/bin to your PATH, and offers to install Tailscale.
+# Run it again at any time to update. To remove tailpeek:
 #
-#   curl -fsSL https://raw.githubusercontent.com/wporoslo/devlink/main/install.sh | bash -s -- --uninstall
+#   curl -fsSL https://raw.githubusercontent.com/voiji/tailpeek/main/install.sh | bash -s -- --uninstall
 #
 # --no-skill skips the skill, for example when skills.sh installed the skill already.
 # From a checkout, ./install.sh links the files instead of copying them, so edits take effect at once.
 # The skill goes to $CLAUDE_CONFIG_DIR/skills if that variable is set, else ~/.claude/skills.
 set -euo pipefail
 
-raw="${DEVLINK_RAW:-https://raw.githubusercontent.com/wporoslo/devlink/main}"
+raw="${TAILPEEK_RAW:-https://raw.githubusercontent.com/voiji/tailpeek/main}"
 bin_dir="$HOME/.local/bin"
 claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-skill_dir="$claude_dir/skills/devlink"
-old_command="$claude_dir/commands/devlink.md"
+skill_dir="$claude_dir/skills/tailpeek"
 
 # The script lives inside the skill folder, so a skill installed from skills.sh carries it too.
-script="skills/devlink/scripts/devlink"
+script="skills/tailpeek/scripts/tailpeek"
 
-say() { echo "devlink install: $*"; }
-die() { echo "devlink install: $*" >&2; exit 1; }
+say() { echo "tailpeek install: $*"; }
+die() { echo "tailpeek install: $*" >&2; exit 1; }
 
 # A checkout next to this file means link mode. Piped from curl, BASH_SOURCE is not a file.
 here=""
@@ -36,7 +35,7 @@ fi
 ask() {
 	[ -r /dev/tty ] && [ -w /dev/tty ] || return 1
 	local reply
-	printf 'devlink install: %s [Y/n] ' "$1" >/dev/tty
+	printf 'tailpeek install: %s [Y/n] ' "$1" >/dev/tty
 	read -r reply </dev/tty || return 1
 	case "$reply" in "" | y | Y | yes) return 0 ;; *) return 1 ;; esac
 }
@@ -58,43 +57,38 @@ no_skill=0
 [ "${1:-}" != "--no-skill" ] || no_skill=1
 
 if [ "${1:-}" = "--uninstall" ]; then
-	rm -f "$bin_dir/devlink" && say "removed $bin_dir/devlink"
+	rm -f "$bin_dir/tailpeek" && say "removed $bin_dir/tailpeek"
 	rm -rf "$skill_dir" && say "removed $skill_dir"
-	[ ! -L "$old_command" ] || rm "$old_command"
-	say "devlink stays running for any project you did not stop. Run 'devlink stop' in it first if you want."
+	say "tailpeek stays running for any project you did not stop. Run 'tailpeek stop' in it first if you want."
 	exit 0
 fi
 
-[ "$(uname -s)" = Darwin ] || die "devlink needs macOS, because it runs the dev server with launchd."
+[ "$(uname -s)" = Darwin ] || die "tailpeek needs macOS, because it runs the dev server with launchd."
 
 # 1. jq
 if ! command -v jq >/dev/null; then
-	command -v brew >/dev/null || die "devlink needs jq. Install Homebrew (https://brew.sh) or jq, then run this again."
+	command -v brew >/dev/null || die "tailpeek needs jq. Install Homebrew (https://brew.sh) or jq, then run this again."
 	say "installing jq with Homebrew"
 	brew install jq >/dev/null
 fi
 
 # 2. The script and the skill
-place "$script" "$bin_dir/devlink"
-chmod +x "$bin_dir/devlink"
-say "installed $bin_dir/devlink"
+place "$script" "$bin_dir/tailpeek"
+chmod +x "$bin_dir/tailpeek"
+say "installed $bin_dir/tailpeek"
 if [ "$no_skill" = 0 ]; then
 	# Link mode links the whole skill folder. Download mode copies its two files.
 	if [ -n "$here" ]; then
 		[ -L "$skill_dir" ] || rm -rf "$skill_dir"
 		mkdir -p "$(dirname "$skill_dir")"
-		ln -sfn "$here/skills/devlink" "$skill_dir"
+		ln -sfn "$here/skills/tailpeek" "$skill_dir"
 	else
 		[ ! -L "$skill_dir" ] || rm "$skill_dir"
-		place skills/devlink/SKILL.md "$skill_dir/SKILL.md"
-		place "$script" "$skill_dir/scripts/devlink"
-		chmod +x "$skill_dir/scripts/devlink"
+		place skills/tailpeek/SKILL.md "$skill_dir/SKILL.md"
+		place "$script" "$skill_dir/scripts/tailpeek"
+		chmod +x "$skill_dir/scripts/tailpeek"
 	fi
-	say "installed the /devlink skill in $skill_dir"
-fi
-# Earlier versions installed a command file. The skill replaces it.
-if [ -L "$old_command" ] || { [ -f "$old_command" ] && grep -q 'devlink' "$old_command"; }; then
-	rm "$old_command" && say "removed the old command file $old_command"
+	say "installed the /tailpeek skill in $skill_dir"
 fi
 
 # 3. PATH
@@ -106,10 +100,10 @@ case ":$PATH:" in
 			bash) rc="$HOME/.bash_profile" ;;
 			*) rc="" ;;
 		esac
-		line='export PATH="$HOME/.local/bin:$PATH"  # added by the devlink installer'
+		line='export PATH="$HOME/.local/bin:$PATH"  # added by the tailpeek installer'
 		if [ -n "$rc" ]; then
 			grep -qF "$line" "$rc" 2>/dev/null || printf '\n%s\n' "$line" >>"$rc"
-			say "added ~/.local/bin to your PATH in $rc. Open a new terminal to use devlink."
+			say "added ~/.local/bin to your PATH in $rc. Open a new terminal to use tailpeek."
 		else
 			say "add $bin_dir to your PATH."
 		fi
@@ -127,10 +121,10 @@ fi
 
 # 5. What is left for the user. doctor prints ok= and todo= lines and exits 1 if a todo remains.
 echo
-if PATH="$bin_dir:$PATH" "$bin_dir/devlink" doctor; then
+if PATH="$bin_dir:$PATH" "$bin_dir/tailpeek" doctor; then
 	echo
-	echo "devlink is ready. In a project, run: devlink    (or /devlink in Claude Code)"
+	echo "tailpeek is ready. In a project, run: tailpeek    (or /tailpeek in Claude Code)"
 else
 	echo
-	echo "devlink is installed. Do the todo= steps above, then run devlink in a project."
+	echo "tailpeek is installed. Do the todo= steps above, then run tailpeek in a project."
 fi

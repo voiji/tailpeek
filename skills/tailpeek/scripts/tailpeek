@@ -1,44 +1,44 @@
 #!/usr/bin/env bash
-# devlink: give the dev server of the current project a private HTTPS link on your tailnet.
+# tailpeek: give the dev server of the current project a private HTTPS link on your tailnet.
 #
-#   devlink [up] [--port N] [--dir PATH] [--restart]   find or start the dev server, serve it, test the link
-#   devlink status [--dir PATH]                         show dev servers in the project and every served link
-#   devlink stop [--port N] [--dir PATH]                stop serving; stop the dev server only if devlink started it
-#   devlink update                                      print how to update devlink
-#   devlink doctor                                      list what is set up (ok=) and what you still need to do (todo=)
+#   tailpeek [up] [--port N] [--dir PATH] [--restart]   find or start the dev server, serve it, test the link
+#   tailpeek status [--dir PATH]                         show dev servers in the project and every served link
+#   tailpeek stop [--port N] [--dir PATH]                stop serving; stop the dev server only if tailpeek started it
+#   tailpeek update                                      print how to update tailpeek
+#   tailpeek doctor                                      list what is set up (ok=) and what you still need to do (todo=)
 #
-# Without --port, devlink finds the port itself: it looks for a process that listens on TCP and
+# Without --port, tailpeek finds the port itself: it looks for a process that listens on TCP and
 # whose working directory is inside the project. --port skips detection, for when the caller knows.
 # Output ends with key=value lines (project=, port=, started=, log=, url=, verified=, first_render=)
 # so an agent can read them. The exit code is 2 when the link was served but did not answer.
 #
-# A server that devlink starts runs as a launchd job: it survives the agent or terminal that ran
-# devlink, restarts if it crashes, and keeps the Mac awake (caffeinate) while it runs.
-# For a dev script that is plain `vite ...`, the project needs no configuration for devlink.
+# A server that tailpeek starts runs as a launchd job: it survives the agent or terminal that ran
+# tailpeek, restarts if it crashes, and keeps the Mac awake (caffeinate) while it runs.
+# For a dev script that is plain `vite ...`, the project needs no configuration for tailpeek.
 #
 # Needs: macOS, Tailscale signed in, lsof, jq, curl. The link works only on devices in your tailnet.
 set -euo pipefail
 
-STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/devlink"
-START_TIMEOUT="${DEVLINK_START_TIMEOUT:-90}"
-SLOW_RENDER="${DEVLINK_SLOW_RENDER:-10}"
-VERIFY_TRIES="${DEVLINK_VERIFY_TRIES:-20}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tailpeek"
+START_TIMEOUT="${TAILPEEK_START_TIMEOUT:-90}"
+SLOW_RENDER="${TAILPEEK_SLOW_RENDER:-10}"
+VERIFY_TRIES="${TAILPEEK_VERIFY_TRIES:-20}"
 
-die() { echo "devlink: $*" >&2; exit 1; }
-say() { echo "devlink: $*" >&2; }
+die() { echo "tailpeek: $*" >&2; exit 1; }
+say() { echo "tailpeek: $*" >&2; }
 
 # Tailscale from the App Store puts no tailscale command on the PATH; its CLI is inside the app.
 TAILSCALE="$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)"
 tailscale() { [ -x "$TAILSCALE" ] || die "Tailscale is not installed. Get it from https://tailscale.com/download"; "$TAILSCALE" "$@"; }
 
 # Print one ok= or todo= line per prerequisite. Exit 1 if anything is left for the user to do.
-# The installer and the /devlink skill run this and pass every todo= line on to the user.
+# The installer and the /tailpeek skill run this and pass every todo= line on to the user.
 doctor() {
 	local todo=0 json state phone
 	ok() { echo "ok=$*"; }
 	need() { echo "todo=$*"; todo=1; }
-	[ "$(uname -s)" = Darwin ] && ok "macOS" || need "devlink runs only on macOS"
-	# Without jq, devlink cannot read the Tailscale status, so the checks below cannot run.
+	[ "$(uname -s)" = Darwin ] && ok "macOS" || need "tailpeek runs only on macOS"
+	# Without jq, tailpeek cannot read the Tailscale status, so the checks below cannot run.
 	if command -v jq >/dev/null; then ok "jq"; else need "install jq: brew install jq"; return 1; fi
 	if [ ! -x "$TAILSCALE" ]; then
 		need "install Tailscale on this Mac: https://tailscale.com/download (or: brew install --cask tailscale)"
@@ -69,10 +69,10 @@ if [ "${1:-}" = doctor ]; then
 	exit
 fi
 
-# devlink does not download and run code itself. It prints the update command for each way to install.
+# tailpeek does not download and run code itself. It prints the update command for each way to install.
 if [ "${1:-}" = update ]; then
-	echo "If you installed devlink with skills.sh, run: npx skills update"
-	echo "If you used the one-line installer, run it again: https://github.com/wporoslo/devlink#install"
+	echo "If you installed tailpeek with skills.sh, run: npx skills update"
+	echo "If you used the one-line installer, run it again: https://github.com/voiji/tailpeek#install"
 	exit 0
 fi
 
@@ -88,7 +88,7 @@ while [ $# -gt 0 ]; do
 		--dir=*) dir="${1#*=}"; shift ;;
 		--restart) restart=1; shift ;;
 		-h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-		*) die "unknown argument: $1 (see devlink --help)" ;;
+		*) die "unknown argument: $1 (see tailpeek --help)" ;;
 	esac
 done
 [ -z "$port" ] || [[ "$port" =~ ^[0-9]+$ ]] || die "--port must be a number, got '$port'"
@@ -138,7 +138,7 @@ dev_servers_in() {
 # two servers can share a number, one on 127.0.0.1 and another project's on [::1].
 listener_pid() { listeners_in "$root" | awk -v p="$1" '$2 == p { print $1; exit }'; }
 
-# Does anything answer HTTP on 127.0.0.1:$1? This is the address every devlink tunnel uses.
+# Does anything answer HTTP on 127.0.0.1:$1? This is the address every tailpeek tunnel uses.
 answers_on_loopback() { [ "$(curl -s -o /dev/null -w '%{http_code}' -m 3 "http://127.0.0.1:$1/" || true)" != "000" ]; }
 
 tailnet_host() {
@@ -149,7 +149,7 @@ tailnet_host() {
 }
 
 # Every served link as "https-port target-port". Tailscale keeps these across reboots,
-# but a launchd job loaded by devlink does not survive one, so a link can outlive its server.
+# but a launchd job loaded by tailpeek does not survive one, so a link can outlive its server.
 served_links() {
 	tailscale serve status --json 2>/dev/null | jq -r '
 		(.Web // {}) | to_entries[] | (.key | split(":") | last) as $p
@@ -176,7 +176,7 @@ start_server() {
 	script="$(jq -r '.scripts.dev // empty' "$root/package.json")"
 	[ -n "$script" ] || die "package.json in $root has no \"dev\" script"
 	pm="$(package_manager "$root")"
-	# A plain Vite dev script gets --host 127.0.0.1 from devlink, so the project needs no
+	# A plain Vite dev script gets --host 127.0.0.1 from tailpeek, so the project needs no
 	# configuration: by default Node on macOS binds only [::1], and the tunnel connects to 127.0.0.1.
 	# A script that sets --host itself, or is not Vite, is left as it is.
 	if [[ "$script" =~ ^vite([[:space:]]|$) ]] && [[ "$script" != *--host* ]]; then
@@ -187,24 +187,24 @@ start_server() {
 	log="${state%.env}.log"
 	say "starting '$pm run dev $(jq -r 'join(" ")' <<<"$extra")' in $root (log: $log)"
 	: >"$log"
-	# The server must outlive the shell or agent that ran devlink. A detached child is not enough:
+	# The server must outlive the shell or agent that ran tailpeek. A detached child is not enough:
 	# an agent harness that ends a session kills the processes it spawned, even in their own
 	# session. So launchd runs the server as a job of its own, and restarts it if it exits, until
-	# 'devlink stop' removes the job. The job is a plist, not 'launchctl submit': submit jobs run
+	# 'tailpeek stop' removes the job. The job is a plist, not 'launchctl submit': submit jobs run
 	# at background priority, and Vite then took 89 s to start instead of 2 s.
 	# caffeinate keeps the Mac awake for exactly as long as the server runs (-s only on AC power).
 	# launchd passes no environment, so PATH and HOME go in explicitly. Vite reads the internal
-	# __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS to allow the tailnet name; DEVLINK_HOST is there for
+	# __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS to allow the tailnet name; TAILPEEK_HOST is there for
 	# projects that prefer to set server.allowedHosts themselves.
 	local label plist
-	label="dev.devlink.$(basename "${state%.env}")"
+	label="dev.tailpeek.$(basename "${state%.env}")"
 	plist="${state%.env}.plist"
 	jq -n --arg label "$label" --arg root "$root" --arg pm "$pm" --arg log "$log" --arg host "$host" \
 		--arg home "$HOME" --arg path "$PATH" --argjson extra "$extra" '{
 			Label: $label,
 			ProgramArguments: (["/usr/bin/caffeinate", "-is", "/bin/sh", "-c", "exec \"$0\" run dev \"$@\"", $pm] + $extra),
 			WorkingDirectory: $root,
-			EnvironmentVariables: { HOME: $home, PATH: $path, DEVLINK_HOST: $host,
+			EnvironmentVariables: { HOME: $home, PATH: $path, TAILPEEK_HOST: $host,
 				__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: $host },
 			StandardOutPath: $log, StandardErrorPath: $log,
 			RunAtLoad: true, KeepAlive: true, ThrottleInterval: 5,
@@ -224,7 +224,7 @@ start_server() {
 	job_remove "$label" || true
 	rm -f "$state"
 	tail -20 "$log" >&2
-	die "no dev server listened within ${START_TIMEOUT}s (raise DEVLINK_START_TIMEOUT if it is slow)"
+	die "no dev server listened within ${START_TIMEOUT}s (raise TAILPEEK_START_TIMEOUT if it is slow)"
 }
 
 # Print why the tunnel cannot reach the server on port $1 under host name $2, or nothing if it can.
@@ -253,7 +253,7 @@ verify_link() {
 	done
 	case "$code" in
 		000 | 502 | 503 | 504)
-			say "the link does not answer (last status $code). If tailscale printed a link to enable Serve or HTTPS, open it, then run devlink again."
+			say "the link does not answer (last status $code). If tailscale printed a link to enable Serve or HTTPS, open it, then run tailpeek again."
 			echo "verified=no"; echo "first_render=none"; return 1 ;;
 	esac
 	# A render of / also warms the page up, so the first visit from the phone is fast.
@@ -280,7 +280,7 @@ status)
 	echo "$links" | while read -r https target; do
 		[ -n "$https" ] || continue
 		if answers_on_loopback "$target"; then echo "link: https port $https -> 127.0.0.1:$target (alive)"
-		else echo "link: https port $https -> 127.0.0.1:$target (dead: nothing answers; 'devlink stop --port $https' removes it)"; fi
+		else echo "link: https port $https -> 127.0.0.1:$target (dead: nothing answers; 'tailpeek stop --port $https' removes it)"; fi
 	done
 	;;
 
@@ -296,11 +296,11 @@ stop)
 		tailscale serve --https="$p" off >/dev/null 2>&1 && say "stopped serving port $p" || say "port $p was not served"
 	done
 	if [ -f "$state" ]; then
-		# Stop only what devlink started: removing the launchd job ends that server and stops
+		# Stop only what tailpeek started: removing the launchd job ends that server and stops
 		# launchd from restarting it. A server you started yourself is not a job and stays up.
 		label="$(state_get "$state" label)"
 		if [ -n "$label" ] && job_remove "$label"; then
-			say "stopped the dev server that devlink started"
+			say "stopped the dev server that tailpeek started"
 		fi
 		rm -f "$state"
 	fi
@@ -324,9 +324,9 @@ up)
 	problem=""
 	[ -z "$port" ] || problem="$(tunnel_problem "$port" "$host")"
 	if [ -n "$problem" ]; then
-		[ "$restart" = 1 ] || die "${problem#* }. Run 'devlink --restart' to restart it under devlink."
+		[ "$restart" = 1 ] || die "${problem#* }. Run 'tailpeek --restart' to restart it under tailpeek."
 		say "restarting the dev server on port $port"
-		# A devlink job must be removed, not killed: launchd would restart it unchanged.
+		# A tailpeek job must be removed, not killed: launchd would restart it unchanged.
 		label="$(state_get "$state" label)"
 		[ -z "$label" ] || job_remove "$label" || true
 		kill "$(listener_pid "$port")" 2>/dev/null || true
@@ -342,8 +342,8 @@ up)
 		problem="$(tunnel_problem "$port" "$host")"
 		case "$problem" in
 			"") ;;
-			000*) die "${problem#* }. The dev script is not plain 'vite', so devlink cannot add --host 127.0.0.1. Make the dev server listen on 127.0.0.1." ;;
-			403*) die "${problem#* }. Vite ignored __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS, a Vite internal that may have changed. Set server.allowedHosts from process.env.DEVLINK_HOST in the Vite config." ;;
+			000*) die "${problem#* }. The dev script is not plain 'vite', so tailpeek cannot add --host 127.0.0.1. Make the dev server listen on 127.0.0.1." ;;
+			403*) die "${problem#* }. Vite ignored __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS, a Vite internal that may have changed. Set server.allowedHosts from process.env.TAILPEEK_HOST in the Vite config." ;;
 		esac
 	fi
 

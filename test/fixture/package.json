@@ -1,5 +1,5 @@
 {
-	"name": "devlink-fixture",
+	"name": "tailpeek-fixture",
 	"private": true,
 	"type": "module",
 	"scripts": {

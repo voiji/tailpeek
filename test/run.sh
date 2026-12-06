@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end test of devlink on this Mac, without a real tunnel.
+# End-to-end test of tailpeek on this Mac, without a real tunnel.
 #
 # It runs the real launchd job and caffeinate, against a fake tailscale CLI (test/fake-tailscale)
 # and a fake dev server (test/fixture). The link check through the tunnel cannot pass here, because
@@ -10,9 +10,9 @@
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd -P)"
-devlink="$here/../skills/devlink/scripts/devlink"
+tailpeek="$here/../skills/tailpeek/scripts/tailpeek"
 tmp="$(mktemp -d)"
-export FAKE_TS_DIR="$tmp/ts" XDG_STATE_HOME="$tmp/state" DEVLINK_VERIFY_TRIES=1
+export FAKE_TS_DIR="$tmp/ts" XDG_STATE_HOME="$tmp/state" TAILPEEK_VERIFY_TRIES=1
 mkdir -p "$FAKE_TS_DIR" "$tmp/bin"
 ln -s "$here/fake-tailscale" "$tmp/bin/tailscale"
 export PATH="$tmp/bin:$PATH"
@@ -24,7 +24,7 @@ pass() { echo "  ok    $1"; }
 fail() { echo "  FAIL  $1"; failures=$((failures + 1)); }
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 
-label() { sed -n 's/^label=//p' "$XDG_STATE_HOME"/devlink/*.env 2>/dev/null | head -1; }
+label() { sed -n 's/^label=//p' "$XDG_STATE_HOME"/tailpeek/*.env 2>/dev/null | head -1; }
 job_pid() { launchctl print "gui/$(id -u)/$1" 2>/dev/null | awk '$1 == "pid" { print $3 }'; }
 cleanup() {
 	local l
@@ -37,25 +37,25 @@ trap cleanup EXIT
 echo "0. the one-line installer, piped as from curl"
 home="$tmp/home"; mkdir -p "$home"
 inst="$(HOME="$home" CLAUDE_CONFIG_DIR="" SHELL=/bin/zsh PATH="/usr/bin:/bin:$(dirname "$(command -v jq)")" \
-	DEVLINK_RAW="file://$here/.." bash <"$here/../install.sh" 2>&1)"; code=$?
+	TAILPEEK_RAW="file://$here/.." bash <"$here/../install.sh" 2>&1)"; code=$?
 check "the installer exits 0" '[ "$code" = 0 ]'
 check "the installer ends with the doctor lines" 'grep -q "^ok=macOS" <<<"$inst"'
-check "the script is in ~/.local/bin and runs" '[ -x "$home/.local/bin/devlink" ] && "$home/.local/bin/devlink" --help >/dev/null'
-check "it is a copy, not a link" '[ ! -L "$home/.local/bin/devlink" ]'
-check "the skill is in ~/.claude/skills/devlink" 'cmp -s "$home/.claude/skills/devlink/SKILL.md" "$here/../skills/devlink/SKILL.md"'
-check "the skill carries the script, runnable" '[ -x "$home/.claude/skills/devlink/scripts/devlink" ] && cmp -s "$home/.claude/skills/devlink/scripts/devlink" "$devlink"'
-check "the installer adds .local/bin to the PATH in .zshrc, once" '[ "$(grep -c "added by the devlink installer" "$home/.zshrc")" = 1 ]'
+check "the script is in ~/.local/bin and runs" '[ -x "$home/.local/bin/tailpeek" ] && "$home/.local/bin/tailpeek" --help >/dev/null'
+check "it is a copy, not a link" '[ ! -L "$home/.local/bin/tailpeek" ]'
+check "the skill is in ~/.claude/skills/tailpeek" 'cmp -s "$home/.claude/skills/tailpeek/SKILL.md" "$here/../skills/tailpeek/SKILL.md"'
+check "the skill carries the script, runnable" '[ -x "$home/.claude/skills/tailpeek/scripts/tailpeek" ] && cmp -s "$home/.claude/skills/tailpeek/scripts/tailpeek" "$tailpeek"'
+check "the installer adds .local/bin to the PATH in .zshrc, once" '[ "$(grep -c "added by the tailpeek installer" "$home/.zshrc")" = 1 ]'
 HOME="$home" CLAUDE_CONFIG_DIR="" SHELL=/bin/zsh PATH="/usr/bin:/bin:$(dirname "$(command -v jq)")" \
-	DEVLINK_RAW="file://$here/.." bash <"$here/../install.sh" >/dev/null 2>&1
-check "a second run does not add the PATH line again" '[ "$(grep -c "added by the devlink installer" "$home/.zshrc")" = 1 ]'
+	TAILPEEK_RAW="file://$here/.." bash <"$here/../install.sh" >/dev/null 2>&1
+check "a second run does not add the PATH line again" '[ "$(grep -c "added by the tailpeek installer" "$home/.zshrc")" = 1 ]'
 HOME="$home" CLAUDE_CONFIG_DIR="" bash -s -- --uninstall <"$here/../install.sh" >/dev/null 2>&1
-check "--uninstall removes the script and the skill" '[ ! -e "$home/.local/bin/devlink" ] && [ ! -e "$home/.claude/skills/devlink" ]'
+check "--uninstall removes the script and the skill" '[ ! -e "$home/.local/bin/tailpeek" ] && [ ! -e "$home/.claude/skills/tailpeek" ]'
 HOME="$home" CLAUDE_CONFIG_DIR="" SHELL=/bin/zsh PATH="/usr/bin:/bin:$(dirname "$(command -v jq)")" \
-	DEVLINK_RAW="file://$here/.." bash -s -- --no-skill <"$here/../install.sh" >/dev/null 2>&1
-check "--no-skill installs the script but not the skill" '[ -x "$home/.local/bin/devlink" ] && [ ! -e "$home/.claude/skills/devlink" ]'
+	TAILPEEK_RAW="file://$here/.." bash -s -- --no-skill <"$here/../install.sh" >/dev/null 2>&1
+check "--no-skill installs the script but not the skill" '[ -x "$home/.local/bin/tailpeek" ] && [ ! -e "$home/.claude/skills/tailpeek" ]'
 
-echo "1. devlink starts the server as a launchd job"
-out="$("$devlink" 2>&1)"; code=$?
+echo "1. tailpeek starts the server as a launchd job"
+out="$("$tailpeek" 2>&1)"; code=$?
 check "exit code 2, because the fake link cannot answer" '[ "$code" = 2 ]'
 check "started=yes" 'grep -qx "started=yes" <<<"$out"'
 check "port=5391" 'grep -qx "port=5391" <<<"$out"'
@@ -71,11 +71,11 @@ check "another Host gets 403" \
 check "tailscale serve points at 127.0.0.1:5391" 'grep -q "serve --bg --yes --https=5391 http://127.0.0.1:5391" "$FAKE_TS_DIR/calls.log"'
 
 echo "2. a second run finds the running server"
-out="$("$devlink" 2>&1)"
+out="$("$tailpeek" 2>&1)"
 check "started=no" 'grep -qx "started=no" <<<"$out"'
 
 echo "3. status"
-check "the link is alive" '"$devlink" status | grep -q "port 5391 -> 127.0.0.1:5391 (alive)"'
+check "the link is alive" '"$tailpeek" status | grep -q "port 5391 -> 127.0.0.1:5391 (alive)"'
 
 echo "4. launchd restarts a killed server"
 # Only the 127.0.0.1 listener is the fixture. Another program can hold [::1]:5391.
@@ -86,29 +86,29 @@ for _ in $(seq 1 30); do new_server="$(server)"; [ -n "$new_server" ] && [ "$new
 check "a new server process took over" '[ -n "$new_server" ] && [ "$new_server" != "$old_server" ]'
 check "the server answers again" 'curl -s -o /dev/null -m 2 http://127.0.0.1:5391/'
 
-echo "5. after a reboot the link is dead, and devlink brings it back"
+echo "5. after a reboot the link is dead, and tailpeek brings it back"
 launchctl bootout "gui/$(id -u)/$lbl"; sleep 1
-check "status reports the link as dead" '"$devlink" status | grep -q "(dead"'
-out="$("$devlink" 2>&1)"
+check "status reports the link as dead" '"$tailpeek" status | grep -q "(dead"'
+out="$("$tailpeek" 2>&1)"
 check "started=yes" 'grep -qx "started=yes" <<<"$out"'
-check "the link is alive again" '"$devlink" status | grep -q "(alive)"'
+check "the link is alive again" '"$tailpeek" status | grep -q "(alive)"'
 
 echo "6. stop"
 pid="$(job_pid "$lbl")"
-"$devlink" stop >/dev/null 2>&1; sleep 1
+"$tailpeek" stop >/dev/null 2>&1; sleep 1
 check "the job is gone" '[ -z "$(job_pid "$lbl")" ]'
 check "caffeinate is gone" '! pgrep -P "$pid" -x caffeinate >/dev/null'
-check "no link is served" '"$devlink" status | grep -q "links: none served"'
+check "no link is served" '"$tailpeek" status | grep -q "links: none served"'
 
 echo "7. doctor"
-out="$("$devlink" doctor)"; code=$?
+out="$("$tailpeek" doctor)"; code=$?
 check "with a phone on the tailnet, no todo and exit 0" '[ "$code" = 0 ] && ! grep -q "^todo=" <<<"$out"'
 check "it names the phone" 'grep -qx "ok=a phone is on your tailnet: Test Phone" <<<"$out"'
-out="$(FAKE_TS_NO_PHONE=1 "$devlink" doctor)"; code=$?
+out="$(FAKE_TS_NO_PHONE=1 "$tailpeek" doctor)"; code=$?
 check "without a phone, exit 1 and a todo to install Tailscale on it" '[ "$code" = 1 ] && grep -q "^todo=install Tailscale on your phone" <<<"$out"'
 # macOS ships /usr/bin/jq, so build a PATH with only the commands doctor needs and no jq.
 mkdir -p "$tmp/nojq"; for c in uname dirname; do ln -s "$(command -v "$c")" "$tmp/nojq/$c"; done
-out="$(PATH="$tmp/bin:$tmp/nojq" /bin/bash "$devlink" doctor 2>&1)"; code=$?
+out="$(PATH="$tmp/bin:$tmp/nojq" /bin/bash "$tailpeek" doctor 2>&1)"; code=$?
 check "without jq, exit 1, a todo to install jq, and no Tailscale lines" '[ "$code" = 1 ] && grep -qx "todo=install jq: brew install jq" <<<"$out" && ! grep -q Tailscale <<<"$out"'
 
 echo
