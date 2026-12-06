@@ -1,44 +1,40 @@
 ---
 name: devlink
 description: Give the current project's dev server a private live link on the tailnet, to open on a phone or another device. Use when the user asks for a live link, a preview on their phone, or to share the dev server with their own devices.
-argument-hint: '[port] | status | stop | restart | doctor | setup'
-allowed-tools: Bash(devlink:*), Bash(command -v devlink), Bash(lsof:*), Bash(tailscale status:*)
+argument-hint: '[port] | status | stop | restart | doctor'
+allowed-tools: Bash(bash "${CLAUDE_SKILL_DIR}/scripts/devlink" *)
 ---
 
-Run the `devlink` command for the project in the current working directory. Arguments: `$ARGUMENTS`
+The devlink script comes with this skill, in `scripts/devlink` next to this file. Run it with `bash "${CLAUDE_SKILL_DIR}/scripts/devlink"`, in the project in the current working directory. In an agent that does not fill in `${CLAUDE_SKILL_DIR}`, use the full path of this skill folder. Do not download or install devlink from anywhere else.
+
+Arguments: `$ARGUMENTS`
 
 How to map the arguments:
 
-- Empty: run `devlink`.
-- A number: run `devlink --port <number>`.
-- `status` or `stop`: run `devlink status` or `devlink stop`.
-- `restart`: run `devlink --restart`.
-- `doctor`: run `devlink doctor`.
-- `setup`: do only the setup below, then stop.
+- Empty: run the script with no arguments.
+- A number: add `--port <number>`.
+- `status`, `stop` or `doctor`: add that word.
+- `restart`: add `--restart`.
 
-## Setup
+## What devlink changes on this Mac
 
-First, run `command -v devlink`. If it finds nothing, devlink is not installed. Then install it with this command:
+Tell the user these facts before the first run in a session that can start a server:
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/wporoslo/devlink/main/install.sh | bash -s -- --no-skill
-```
+- If no dev server runs, devlink starts one as a launchd background job (a job that macOS runs and restarts). The job keeps the Mac awake with `caffeinate`, and it keeps running after this session ends.
+- devlink serves the dev server port with `tailscale serve`. Only devices that are signed in to the user's Tailscale account can open the link.
+- `/devlink stop` removes the link. If devlink started the job, `stop` also stops the job.
 
-`--no-skill` tells the installer that this skill is installed already. You do not need to ask first. Your permission settings decide: either the command runs, or the user approves it. If the user declines, give them the command so that they can run it themselves, and stop.
+## Prerequisites
 
-The installer installs the `devlink` command and `jq`. It cannot install Tailscale without the user, because that needs their password. It ends with the output of `devlink doctor`: one `ok=` or `todo=` line per prerequisite.
+If devlink says that something is missing, run the script with `doctor`. It prints one line per prerequisite. An `ok=` line is done. A `todo=` line needs the user.
 
-After an install, run `$HOME/.local/bin/devlink` by its full path in this session, because your shell does not have the new `PATH` yet.
+Show each `todo=` line to the user as a short list of steps, and stop. Do not do these steps yourself. They need the user: a sign-in, a password, an install with Homebrew, or their phone. When the user says that they are done, run `doctor` again.
 
-If any `todo=` line remains, show each one to the user as a short list of steps, and stop. Do not try to do these steps yourself, because they need the user: a sign-in, a password, or their phone. When the user says that they are done, run `devlink doctor` again.
-
-## Run
-
-Rules:
+## Rules
 
 1. If you already know the port of a dev server that you started in this session, pass it with `--port`. Otherwise, let devlink detect it. Do not guess a port.
-2. Do not start the dev server yourself. If nothing runs, devlink starts the server in the background. That way, the server outlives this session.
-3. If devlink says the running server blocks the host, ask the user before you run `devlink --restart`. The user can own that server, and a restart stops it.
+2. Do not start the dev server yourself. If nothing runs, devlink starts it as the launchd job above.
+3. If devlink says the running server blocks the host, ask the user before you run it with `--restart`. The user can own that server, and a restart stops it.
 4. If devlink says Tailscale is not running, tell the user to start the Tailscale app and sign in. Do not try to start it.
 5. devlink tests the link through the tunnel. If it prints `verified=no` or exits with code 2, do not present the link as working. Report the reason from its messages. If it printed a Tailscale link to enable Serve or HTTPS, give that link too.
 6. If devlink warns that the first render was slow, pass that warning on. It points to a problem in the project, not in the tunnel.

@@ -4,7 +4,7 @@
 #   devlink [up] [--port N] [--dir PATH] [--restart]   find or start the dev server, serve it, test the link
 #   devlink status [--dir PATH]                         show dev servers in the project and every served link
 #   devlink stop [--port N] [--dir PATH]                stop serving; stop the dev server only if devlink started it
-#   devlink update                                      install the latest devlink and /devlink skill
+#   devlink update                                      print how to update devlink
 #   devlink doctor                                      list what is set up (ok=) and what you still need to do (todo=)
 #
 # Without --port, devlink finds the port itself: it looks for a process that listens on TCP and
@@ -38,8 +38,8 @@ doctor() {
 	ok() { echo "ok=$*"; }
 	need() { echo "todo=$*"; todo=1; }
 	[ "$(uname -s)" = Darwin ] && ok "macOS" || need "devlink runs only on macOS"
-	command -v jq >/dev/null && ok "jq" || need "install jq: brew install jq"
-	command -v devlink >/dev/null && ok "devlink is on your PATH" || need "open a new terminal, or add $HOME/.local/bin to your PATH"
+	# Without jq, devlink cannot read the Tailscale status, so the checks below cannot run.
+	if command -v jq >/dev/null; then ok "jq"; else need "install jq: brew install jq"; return 1; fi
 	if [ ! -x "$TAILSCALE" ]; then
 		need "install Tailscale on this Mac: https://tailscale.com/download (or: brew install --cask tailscale)"
 		need "install Tailscale on your phone and sign in to the same account"
@@ -69,8 +69,11 @@ if [ "${1:-}" = doctor ]; then
 	exit
 fi
 
+# devlink does not download and run code itself. It prints the update command for each way to install.
 if [ "${1:-}" = update ]; then
-	exec bash -c "$(curl -fsSL "${DEVLINK_RAW:-https://raw.githubusercontent.com/wporoslo/devlink/main}/install.sh")"
+	echo "If you installed devlink with skills.sh, run: npx skills update"
+	echo "If you used the one-line installer, run it again: https://github.com/wporoslo/devlink#install"
+	exit 0
 fi
 
 cmd="up"

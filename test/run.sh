@@ -4,13 +4,13 @@
 # It runs the real launchd job and caffeinate, against a fake tailscale CLI (test/fake-tailscale)
 # and a fake dev server (test/fixture). The link check through the tunnel cannot pass here, because
 # the fake tailnet name does not resolve, so the test expects verified=no for it.
-# Run: test/run.sh   (takes about a minute; uses port 5391)
+# Run: test/run.sh   (takes about 30 seconds; uses port 5391)
 # check() runs its condition with eval, so shellcheck cannot see where these variables are read.
 # shellcheck disable=SC2034
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd -P)"
-devlink="$here/../devlink"
+devlink="$here/../skills/devlink/scripts/devlink"
 tmp="$(mktemp -d)"
 export FAKE_TS_DIR="$tmp/ts" XDG_STATE_HOME="$tmp/state" DEVLINK_VERIFY_TRIES=1
 mkdir -p "$FAKE_TS_DIR" "$tmp/bin"
@@ -43,6 +43,7 @@ check "the installer ends with the doctor lines" 'grep -q "^ok=macOS" <<<"$inst"
 check "the script is in ~/.local/bin and runs" '[ -x "$home/.local/bin/devlink" ] && "$home/.local/bin/devlink" --help >/dev/null'
 check "it is a copy, not a link" '[ ! -L "$home/.local/bin/devlink" ]'
 check "the skill is in ~/.claude/skills/devlink" 'cmp -s "$home/.claude/skills/devlink/SKILL.md" "$here/../skills/devlink/SKILL.md"'
+check "the skill carries the script, runnable" '[ -x "$home/.claude/skills/devlink/scripts/devlink" ] && cmp -s "$home/.claude/skills/devlink/scripts/devlink" "$devlink"'
 check "the installer adds .local/bin to the PATH in .zshrc, once" '[ "$(grep -c "added by the devlink installer" "$home/.zshrc")" = 1 ]'
 HOME="$home" CLAUDE_CONFIG_DIR="" SHELL=/bin/zsh PATH="/usr/bin:/bin:$(dirname "$(command -v jq)")" \
 	DEVLINK_RAW="file://$here/.." bash <"$here/../install.sh" >/dev/null 2>&1
@@ -77,8 +78,12 @@ echo "3. status"
 check "the link is alive" '"$devlink" status | grep -q "port 5391 -> 127.0.0.1:5391 (alive)"'
 
 echo "4. launchd restarts a killed server"
-kill "$(lsof -nP -iTCP:5391 -sTCP:LISTEN -t)"
-for _ in $(seq 1 30); do curl -s -o /dev/null -m 1 http://127.0.0.1:5391/ && break; sleep 1; done
+# Only the 127.0.0.1 listener is the fixture. Another program can hold [::1]:5391.
+server() { lsof -nP -iTCP@127.0.0.1:5391 -sTCP:LISTEN -t | head -1; }
+old_server="$(server)"
+kill "$old_server"
+for _ in $(seq 1 30); do new_server="$(server)"; [ -n "$new_server" ] && [ "$new_server" != "$old_server" ] && break; sleep 1; done
+check "a new server process took over" '[ -n "$new_server" ] && [ "$new_server" != "$old_server" ]'
 check "the server answers again" 'curl -s -o /dev/null -m 2 http://127.0.0.1:5391/'
 
 echo "5. after a reboot the link is dead, and devlink brings it back"
@@ -101,6 +106,10 @@ check "with a phone on the tailnet, no todo and exit 0" '[ "$code" = 0 ] && ! gr
 check "it names the phone" 'grep -qx "ok=a phone is on your tailnet: Test Phone" <<<"$out"'
 out="$(FAKE_TS_NO_PHONE=1 "$devlink" doctor)"; code=$?
 check "without a phone, exit 1 and a todo to install Tailscale on it" '[ "$code" = 1 ] && grep -q "^todo=install Tailscale on your phone" <<<"$out"'
+# macOS ships /usr/bin/jq, so build a PATH with only the commands doctor needs and no jq.
+mkdir -p "$tmp/nojq"; for c in uname dirname; do ln -s "$(command -v "$c")" "$tmp/nojq/$c"; done
+out="$(PATH="$tmp/bin:$tmp/nojq" /bin/bash "$devlink" doctor 2>&1)"; code=$?
+check "without jq, exit 1, a todo to install jq, and no Tailscale lines" '[ "$code" = 1 ] && grep -qx "todo=install jq: brew install jq" <<<"$out" && ! grep -q Tailscale <<<"$out"'
 
 echo
 if [ "$failures" = 0 ]; then echo "all checks passed"; else echo "$failures check(s) failed"; exit 1; fi

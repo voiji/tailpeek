@@ -5,11 +5,11 @@
 #
 # It installs jq with Homebrew if it is missing, puts the devlink script in ~/.local/bin, installs
 # the /devlink skill for Claude Code, adds ~/.local/bin to your PATH, and offers to install Tailscale.
-# Run it again at any time to update (or run 'devlink update'). To remove devlink:
+# Run it again at any time to update. To remove devlink:
 #
 #   curl -fsSL https://raw.githubusercontent.com/wporoslo/devlink/main/install.sh | bash -s -- --uninstall
 #
-# --no-skill skips the skill: the /devlink skill passes it when skills.sh installed the skill already.
+# --no-skill skips the skill, for example when skills.sh installed the skill already.
 # From a checkout, ./install.sh links the files instead of copying them, so edits take effect at once.
 # The skill goes to $CLAUDE_CONFIG_DIR/skills if that variable is set, else ~/.claude/skills.
 set -euo pipefail
@@ -20,12 +20,15 @@ claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 skill_dir="$claude_dir/skills/devlink"
 old_command="$claude_dir/commands/devlink.md"
 
+# The script lives inside the skill folder, so a skill installed from skills.sh carries it too.
+script="skills/devlink/scripts/devlink"
+
 say() { echo "devlink install: $*"; }
 die() { echo "devlink install: $*" >&2; exit 1; }
 
 # A checkout next to this file means link mode. Piped from curl, BASH_SOURCE is not a file.
 here=""
-if [ -f "${BASH_SOURCE[0]:-}" ] && [ -f "$(dirname "${BASH_SOURCE[0]}")/devlink" ]; then
+if [ -f "${BASH_SOURCE[0]:-}" ] && [ -f "$(dirname "${BASH_SOURCE[0]}")/$script" ]; then
 	here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 fi
 
@@ -72,11 +75,21 @@ if ! command -v jq >/dev/null; then
 fi
 
 # 2. The script and the skill
-place devlink "$bin_dir/devlink"
+place "$script" "$bin_dir/devlink"
 chmod +x "$bin_dir/devlink"
 say "installed $bin_dir/devlink"
 if [ "$no_skill" = 0 ]; then
-	place skills/devlink/SKILL.md "$skill_dir/SKILL.md"
+	# Link mode links the whole skill folder. Download mode copies its two files.
+	if [ -n "$here" ]; then
+		[ -L "$skill_dir" ] || rm -rf "$skill_dir"
+		mkdir -p "$(dirname "$skill_dir")"
+		ln -sfn "$here/skills/devlink" "$skill_dir"
+	else
+		[ ! -L "$skill_dir" ] || rm "$skill_dir"
+		place skills/devlink/SKILL.md "$skill_dir/SKILL.md"
+		place "$script" "$skill_dir/scripts/devlink"
+		chmod +x "$skill_dir/scripts/devlink"
+	fi
 	say "installed the /devlink skill in $skill_dir"
 fi
 # Earlier versions installed a command file. The skill replaces it.
