@@ -1,0 +1,59 @@
+# On a version tag (v1.2.3): lint, create the GitHub release, and point the Homebrew
+# formula in voiji/homebrew-tap at the tag's source archive and its sha256.
+#
+# Needs the repository secret HOMEBREW_TAP_TOKEN: a fine-grained GitHub token with
+# "Contents: read and write" on voiji/homebrew-tap only.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: shellcheck
+        run: shellcheck -S warning install.sh skills/tailpeek/scripts/tailpeek test/run.sh test/fake-tailscale test/fake-open
+
+  release:
+    needs: lint
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Create the GitHub release
+        run: |
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "tailpeek ${TAG#v}" --generate-notes
+
+      - name: Hash the source archive of the tag
+        id: archive
+        run: |
+          url="https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$TAG.tar.gz"
+          sha="$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)"
+          echo "url=$url" >>"$GITHUB_OUTPUT"
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v6
+        with:
+          repository: voiji/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+      - name: Update the formula and push it
+        env:
+          URL: ${{ steps.archive.outputs.url }}
+          SHA: ${{ steps.archive.outputs.sha }}
+        run: |
+          sed -i -E "s|^  url \".*\"$|  url \"$URL\"|; s|^  sha256 \".*\"$|  sha256 \"$SHA\"|" Formula/tailpeek.rb
+          grep -q "$SHA" Formula/tailpeek.rb || { echo "the formula did not change as expected" >&2; exit 1; }
+          if git diff --quiet; then echo "the formula already points at $TAG"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "tailpeek ${TAG#v}"
+          git push
