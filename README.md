@@ -83,6 +83,7 @@ tailpeek --port 5173     # use this port, skip detection
 tailpeek status          # dev servers in the project, and every served link: alive or dead
 tailpeek stop            # stop serving; stop the server only if tailpeek started it
 tailpeek --restart       # restart a running server under tailpeek
+tailpeek --connect       # turn on Tailscale first if it is off, without a question
 tailpeek update          # print the update command for your kind of install
 tailpeek doctor          # what is set up (ok=) and what is left for you (todo=)
 ```
@@ -90,6 +91,8 @@ tailpeek doctor          # what is set up (ok=) and what is left for you (todo=)
 In Claude Code, `/tailpeek` runs the script and replies with the link. It accepts the same words: `/tailpeek status`, `/tailpeek stop`, `/tailpeek doctor`, `/tailpeek 5173`.
 
 The first time, Tailscale can ask you to enable Serve and HTTPS for your tailnet. It prints a link. Open it, enable both, and run `tailpeek` again.
+
+If Tailscale is off, tailpeek asks before it turns it on, because Tailscale changes networking for the whole Mac. If Tailscale does not answer, tailpeek opens the Tailscale app. If Tailscale is stopped, tailpeek runs `tailscale up`. With no terminal to ask on, tailpeek stops and tells you to run `tailpeek --connect`. If you are signed out, tailpeek stops and tells you to sign in in the Tailscale app. It never signs in for you.
 
 ## Limits
 
@@ -107,7 +110,7 @@ The `/tailpeek` skill runs `scripts/tailpeek` from its own folder. It does not f
 - The job keeps the Mac awake with `caffeinate` while it runs.
 - `tailscale serve` makes the port available on your tailnet, and only on your tailnet.
 
-`tailpeek stop` removes the link. If tailpeek started the job, `stop` also stops the job. The agent asks you before it restarts a dev server that you started.
+`tailpeek stop` removes the link. If tailpeek started the job, `stop` also stops the job. The agent asks you before it restarts a dev server that you started, and before it turns on Tailscale.
 
 ## Do not use a public tunnel for this
 

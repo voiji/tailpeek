@@ -111,5 +111,49 @@ mkdir -p "$tmp/nojq"; for c in uname dirname; do ln -s "$(command -v "$c")" "$tm
 out="$(PATH="$tmp/bin:$tmp/nojq" /bin/bash "$tailpeek" doctor 2>&1)"; code=$?
 check "without jq, exit 1, a todo to install jq, and no Tailscale lines" '[ "$code" = 1 ] && grep -qx "todo=install jq: brew install jq" <<<"$out" && ! grep -q Tailscale <<<"$out"'
 
+echo "8. Tailscale is off"
+# --port 1 makes tailpeek stop right after the Tailscale step, so no server starts here.
+export TAILPEEK_CONNECT_TIMEOUT=3
+ln -s "$here/fake-open" "$tmp/bin/open"
+ts_set() { echo "$1" >"$FAKE_TS_DIR/state"; : >"$FAKE_TS_DIR/calls.log"; }
+ts_state() { cat "$FAKE_TS_DIR/state"; }
+called() { grep -q "^$1" "$FAKE_TS_DIR/calls.log"; }
+ts_set Stopped
+out="$("$tailpeek" --port 1 </dev/null 2>&1)"; code=$?
+check "without a terminal or --connect, it stops and names --connect" '[ "$code" = 1 ] && grep -q -- "tailpeek --connect" <<<"$out"'
+check "and it leaves Tailscale off" '! called up && [ "$(ts_state)" = Stopped ]'
+out="$("$tailpeek" doctor)"
+check "doctor gives a todo that names --connect" 'grep -q "^todo=turn on Tailscale: run .tailpeek --connect." <<<"$out"'
+ts_set Stopped
+out="$("$tailpeek" --port 1 --connect </dev/null 2>&1)"
+check "--connect runs tailscale up when Tailscale is stopped" 'called up && [ "$(ts_state)" = Running ] && grep -q "Tailscale is on" <<<"$out"'
+ts_set NotRunning
+out="$("$tailpeek" --port 1 --connect </dev/null 2>&1)"
+check "--connect opens the app when Tailscale does not answer, then runs tailscale up" 'called "open -a Tailscale" && called up && [ "$(ts_state)" = Running ]'
+ts_set Stopped
+out="$(FAKE_TS_UP_FAIL=1 "$tailpeek" --port 1 --connect </dev/null 2>&1)"; code=$?
+check "a failed tailscale up stops tailpeek and shows its error" '[ "$code" = 1 ] && grep -q "did not connect within 3s (state: Stopped). fake up failed" <<<"$out"'
+ts_set Stopped
+out="$(FAKE_TS_UP_SLEEP=6 "$tailpeek" --port 1 --connect </dev/null 2>&1)"; code=$?
+check "a slow tailscale up times out after 3s" '[ "$code" = 1 ] && grep -q "did not connect within 3s" <<<"$out"'
+sleep 5
+check "and the stopped tailscale up does not connect later" '[ "$(ts_state)" = Stopped ]'
+ts_set NotRunning
+out="$(FAKE_OPEN_STATE=NotRunning "$tailpeek" --port 1 --connect </dev/null 2>&1)"; code=$?
+check "an app that does not start ends in a timeout message" '[ "$code" = 1 ] && grep -q "did not start within 3s" <<<"$out" && ! called up'
+ts_set NeedsLogin
+out="$("$tailpeek" --port 1 --connect </dev/null 2>&1)"; code=$?
+check "signed out, even with --connect: it says to sign in and runs nothing" '[ "$code" = 1 ] && grep -q "signed out" <<<"$out" && ! called up && ! called open'
+# expect(1) gives tailpeek a terminal, waits for its question, and then types the answer.
+answer() {
+	expect -c "set timeout 10; spawn $tailpeek --port 1; expect {Turn it on?} { send \"$1\\r\" }; expect eof" 2>&1
+}
+ts_set Stopped
+out="$(answer n)"
+check "on a terminal, it asks, and a no leaves Tailscale off" 'grep -q "Tailscale stays off" <<<"$out" && ! called up && [ "$(ts_state)" = Stopped ]'
+ts_set Stopped
+out="$(answer "")"
+check "on a terminal, Enter turns it on" 'grep -q "Tailscale is on" <<<"$out" && called up && [ "$(ts_state)" = Running ]'
+
 echo
 if [ "$failures" = 0 ]; then echo "all checks passed"; else echo "$failures check(s) failed"; exit 1; fi

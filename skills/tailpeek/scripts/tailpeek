@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # tailpeek: give the dev server of the current project a private HTTPS link on your tailnet.
 #
-#   tailpeek [up] [--port N] [--dir PATH] [--restart]   find or start the dev server, serve it, test the link
-#   tailpeek status [--dir PATH]                         show dev servers in the project and every served link
-#   tailpeek stop [--port N] [--dir PATH]                stop serving; stop the dev server only if tailpeek started it
-#   tailpeek update                                      print how to update tailpeek
-#   tailpeek doctor                                      list what is set up (ok=) and what you still need to do (todo=)
+#   tailpeek [up] [--port N] [--dir PATH] [--restart] [--connect]   find or start the dev server, serve it, test the link
+#   tailpeek status [--dir PATH]             show dev servers in the project and every served link
+#   tailpeek stop [--port N] [--dir PATH]    stop serving; stop the dev server only if tailpeek started it
+#   tailpeek update                          print how to update tailpeek
+#   tailpeek doctor                          list what is set up (ok=) and what you still need to do (todo=)
 #
 # Without --port, tailpeek finds the port itself: it looks for a process that listens on TCP and
 # whose working directory is inside the project. --port skips detection, for when the caller knows.
@@ -16,6 +16,10 @@
 # tailpeek, restarts if it crashes, and keeps the Mac awake (caffeinate) while it runs.
 # For a dev script that is plain `vite ...`, the project needs no configuration for tailpeek.
 #
+# If Tailscale is off, tailpeek turns it on only with your consent: --connect, or a yes on the
+# terminal. If Tailscale does not answer, it opens the app. If Tailscale is stopped, it runs 'tailscale up'.
+# It never signs in for you.
+#
 # Needs: macOS, Tailscale signed in, lsof, jq, curl. The link works only on devices in your tailnet.
 set -euo pipefail
 
@@ -23,6 +27,7 @@ STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tailpeek"
 START_TIMEOUT="${TAILPEEK_START_TIMEOUT:-90}"
 SLOW_RENDER="${TAILPEEK_SLOW_RENDER:-10}"
 VERIFY_TRIES="${TAILPEEK_VERIFY_TRIES:-20}"
+CONNECT_TIMEOUT="${TAILPEEK_CONNECT_TIMEOUT:-30}"
 
 die() { echo "tailpeek: $*" >&2; exit 1; }
 say() { echo "tailpeek: $*" >&2; }
@@ -52,7 +57,7 @@ doctor() {
 	case "$state" in
 		Running) ok "Tailscale is running and signed in" ;;
 		NeedsLogin) need "sign in to Tailscale on this Mac (open the Tailscale app)" ;;
-		*) need "open the Tailscale app on this Mac and connect (state: $state)" ;;
+		*) need "turn on Tailscale: run 'tailpeek --connect', or connect in the Tailscale app (state: $state)" ;;
 	esac
 	if [ "$state" = Running ]; then
 		if [ "$(jq '.CertDomains // [] | length' <<<"$json")" -gt 0 ]; then ok "HTTPS is enabled on your tailnet"
@@ -80,7 +85,7 @@ fi
 cmd="up"
 case "${1:-}" in up | status | stop) cmd="$1"; shift ;; esac
 
-port="" dir="$PWD" restart=0
+port="" dir="$PWD" restart=0 connect=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--port) port="${2:?--port needs a number}"; shift 2 ;;
@@ -88,7 +93,9 @@ while [ $# -gt 0 ]; do
 		--dir) dir="${2:?--dir needs a path}"; shift 2 ;;
 		--dir=*) dir="${1#*=}"; shift ;;
 		--restart) restart=1; shift ;;
-		-h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		--connect) connect=1; shift ;;
+		# The help is the comment block at the top of this file.
+		-h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
 		*) die "unknown argument: $1 (see tailpeek --help)" ;;
 	esac
 done
@@ -142,11 +149,83 @@ listener_pid() { listeners_in "$root" | awk -v p="$1" '$2 == p { print $1; exit 
 # Does anything answer HTTP on 127.0.0.1:$1? This is the address every tailpeek tunnel uses.
 answers_on_loopback() { [ "$(curl -s -o /dev/null -w '%{http_code}' -m 3 "http://127.0.0.1:$1/" || true)" != "000" ]; }
 
-tailnet_host() {
+# The BackendState of Tailscale, or NotRunning when the CLI cannot reach the Tailscale service.
+# With the standalone app, the service keeps running after you quit the app, and reports Stopped.
+tailscale_state() {
 	local json
-	json="$(tailscale status --json 2>/dev/null)" || die "Tailscale is not running. Start it (the Tailscale app, or 'tailscale up') and sign in."
-	[ "$(jq -r .BackendState <<<"$json")" = "Running" ] || die "Tailscale is not connected (state: $(jq -r .BackendState <<<"$json"))."
-	jq -r '.Self.DNSName | rtrimstr(".")' <<<"$json"
+	json="$(tailscale status --json 2>/dev/null)" || { echo NotRunning; return; }
+	jq -r '.BackendState // "NoState"' <<<"$json"
+}
+
+# Wait up to CONNECT_TIMEOUT seconds while Tailscale passes through the states of a start.
+settle() {
+	local state i=0
+	state="$(tailscale_state)"
+	while [ "$i" -lt "$CONNECT_TIMEOUT" ]; do
+		case "$state" in NotRunning | NoState | Starting) ;; *) break ;; esac
+		sleep 1; i=$((i + 1))
+		state="$(tailscale_state)"
+	done
+	echo "$state"
+}
+
+# Make sure Tailscale is Running. Turning it on changes networking for this whole Mac, and the
+# user can have turned it off on purpose, so tailpeek asks first: --connect, or a yes on the
+# terminal. Without a terminal and without --connect, it stops and explains. It never signs in.
+connect_tailscale() {
+	local state reply out msg
+	[ -x "$TAILSCALE" ] || die "Tailscale is not installed. Get it from https://tailscale.com/download"
+	state="$(tailscale_state)"
+	case "$state" in NoState | Starting) state="$(settle)" ;; esac
+	case "$state" in
+		Running) return 0 ;;
+		NeedsLogin) die "Tailscale is signed out. Open the Tailscale app and sign in, then run tailpeek again." ;;
+		NeedsMachineAuth) die "Tailscale waits for an admin to approve this Mac in the Tailscale admin console." ;;
+	esac
+	if [ "$connect" = 0 ]; then
+		[ -t 0 ] && [ -t 2 ] || die "Tailscale is off (state: $state). Run 'tailpeek --connect' to turn it on, or turn it on in the Tailscale app."
+		printf 'tailpeek: Tailscale is off (state: %s). Turning it on changes networking for this whole Mac. Turn it on? [Y/n] ' "$state" >&2
+		read -r reply || reply=n
+		case "$reply" in "" | y | Y | yes) ;; *) die "Tailscale stays off, so tailpeek cannot serve a link." ;; esac
+	fi
+	if [ "$state" = NotRunning ]; then
+		say "opening the Tailscale app"
+		open -a Tailscale || die "could not open the Tailscale app"
+		state="$(settle)"
+	fi
+	case "$state" in
+		Running) ;;
+		NeedsLogin) die "Tailscale is signed out. Sign in in the Tailscale app, then run tailpeek again." ;;
+		NotRunning | NoState | Starting) die "Tailscale did not start within ${CONNECT_TIMEOUT}s (state: $state)." ;;
+		*)
+			say "turning on Tailscale"
+			# Only a bare 'tailscale up' turns Tailscale on without changing settings. With any flag,
+			# even --timeout, it can refuse when the user has non-default settings. So tailpeek runs
+			# it bare in the background and stops waiting after CONNECT_TIMEOUT seconds. It calls the
+			# binary, not the tailscale() function: $! must be the real process, so that the kill
+			# below stops it, and a late 'up' cannot connect after tailpeek has given up.
+			out="$(mktemp)"
+			"$TAILSCALE" up >"$out" 2>&1 &
+			local up_pid=$! i=0
+			while [ "$i" -lt "$CONNECT_TIMEOUT" ]; do
+				state="$(tailscale_state)"
+				[ "$state" != Running ] || break
+				kill -0 "$up_pid" 2>/dev/null || break
+				sleep 1; i=$((i + 1))
+			done
+			kill "$up_pid" 2>/dev/null || true
+			wait "$up_pid" 2>/dev/null || true
+			state="$(tailscale_state)"
+			[ "$state" = Running ] || { msg="$(cat "$out")"; rm -f "$out"; die "Tailscale did not connect within ${CONNECT_TIMEOUT}s (state: $state). $msg"; }
+			rm -f "$out"
+			;;
+	esac
+	say "Tailscale is on"
+}
+
+tailnet_host() {
+	connect_tailscale
+	tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'
 }
 
 # Every served link as "https-port target-port". Tailscale keeps these across reboots,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A stand-in for the tailscale CLI, enough for tailpeek: status, and serve on/off/status.
+# A stand-in for the tailscale CLI, enough for tailpeek: status, up, and serve on/off/status.
 # It keeps the serve configuration in $FAKE_TS_DIR/serve.json, in the shape tailscale prints.
 set -euo pipefail
 dir="${FAKE_TS_DIR:?}"
@@ -8,11 +8,27 @@ host="test-mac.example.ts.net"
 [ -f "$conf" ] || echo '{}' >"$conf"
 echo "$*" >>"$dir/calls.log"
 
+# $FAKE_TS_DIR/state holds the BackendState (Running when it is missing). NotRunning stands for a
+# Tailscale service that does not answer, as when the app is not running. test/fake-open writes this file when it "opens" the app.
+state="$(cat "$dir/state" 2>/dev/null || echo Running)"
+
 if [ "$1 ${2:-}" = "status --json" ]; then
+	[ "$state" != NotRunning ] || { echo "failed to connect to local Tailscale service; is Tailscale running?" >&2; exit 1; }
 	# FAKE_TS_NO_PHONE=1 leaves the phone out of the tailnet, for the doctor test.
 	peer='"Peer":{"p1":{"OS":"iOS","Online":true,"HostName":"Test Phone"}},'
 	[ -z "${FAKE_TS_NO_PHONE:-}" ] || peer=""
-	echo "{\"BackendState\":\"Running\",$peer\"CertDomains\":[\"$host\"],\"Self\":{\"DNSName\":\"$host.\"}}"
+	echo "{\"BackendState\":\"$state\",$peer\"CertDomains\":[\"$host\"],\"Self\":{\"DNSName\":\"$host.\"}}"
+	exit 0
+fi
+if [ "$1" = up ]; then
+	case "$state" in
+		NotRunning) echo "failed to connect to local Tailscale service" >&2; exit 1 ;;
+		NeedsLogin) echo "To authenticate, visit: https://login.tailscale.com/a/fake" >&2; exit 1 ;;
+	esac
+	[ -z "${FAKE_TS_UP_FAIL:-}" ] || { echo "fake up failed" >&2; exit 1; }
+	# FAKE_TS_UP_SLEEP=N makes up take N seconds, to test the timeout.
+	sleep "${FAKE_TS_UP_SLEEP:-0}"
+	echo Running >"$dir/state"
 	exit 0
 fi
 [ "$1" = serve ] || { echo "fake-tailscale: unsupported: $*" >&2; exit 1; }

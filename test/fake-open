@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# A stand-in for macOS open, for 'open -a Tailscale'. The app starts but does not connect:
+# it leaves the fake Tailscale Stopped, or in $FAKE_OPEN_STATE.
+set -euo pipefail
+echo "open $*" >>"${FAKE_TS_DIR:?}/calls.log"
+echo "${FAKE_OPEN_STATE:-Stopped}" >"$FAKE_TS_DIR/state"

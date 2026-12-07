@@ -15,12 +15,14 @@ How to map the arguments:
 - A number: add `--port <number>`.
 - `status`, `stop` or `doctor`: add that word.
 - `restart`: add `--restart`.
+- `connect`: add `--connect`.
 
 ## What tailpeek changes on this Mac
 
 Tell the user these facts before the first run in a session that can start a server:
 
 - If no dev server runs, tailpeek starts one as a launchd background job (a job that macOS runs and restarts). The job keeps the Mac awake with `caffeinate`, and it keeps running after this session ends.
+- If Tailscale is off and you pass `--connect`, tailpeek turns it on. This changes networking for the whole Mac.
 - tailpeek serves the dev server port with `tailscale serve`. Only devices that are signed in to the user's Tailscale account can open the link.
 - `/tailpeek stop` removes the link. If tailpeek started the job, `stop` also stops the job.
 
@@ -28,14 +30,14 @@ Tell the user these facts before the first run in a session that can start a ser
 
 If tailpeek says that something is missing, run the script with `doctor`. It prints one line per prerequisite. An `ok=` line is done. A `todo=` line needs the user.
 
-Show each `todo=` line to the user as a short list of steps, and stop. Do not do these steps yourself. They need the user: a sign-in, a password, an install with Homebrew, or their phone. When the user says that they are done, run `doctor` again.
+Show each `todo=` line to the user as a short list of steps, and stop. Do not do these steps yourself. The one exception is a todo that names `--connect`: follow rule 4. They need the user: a sign-in, a password, an install with Homebrew, or their phone. When the user says that they are done, run `doctor` again.
 
 ## Rules
 
 1. If you already know the port of a dev server that you started in this session, pass it with `--port`. Otherwise, let tailpeek detect it. Do not guess a port.
 2. Do not start the dev server yourself. If nothing runs, tailpeek starts it as the launchd job above.
 3. If tailpeek says the running server blocks the host, ask the user before you run it with `--restart`. The user can own that server, and a restart stops it.
-4. If tailpeek says Tailscale is not running, tell the user to start the Tailscale app and sign in. Do not try to start it.
+4. If tailpeek says Tailscale is off and names `--connect`, ask the user before you turn it on. Tailscale changes networking for the whole Mac, and perhaps the user turned it off on purpose. If the user agrees, run the script again with `--connect`. If tailpeek says Tailscale is signed out, tell the user to sign in in the Tailscale app. Do not try to sign in.
 5. tailpeek tests the link through the tunnel. If it prints `verified=no` or exits with code 2, do not present the link as working. Report the reason from its messages. If it printed a Tailscale link to enable Serve or HTTPS, give that link too.
 6. If tailpeek warns that the first render was slow, pass that warning on. It points to a problem in the project, not in the tunnel.
 
