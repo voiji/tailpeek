@@ -1,7 +1,7 @@
 ---
 name: tailpeek
-description: Give the current project's dev server a private live link on the tailnet, to open on a phone or another device. Use when the user asks for a live link, a preview on their phone, or to share the dev server with their own devices.
-argument-hint: '[port] | status | stop | restart | doctor'
+description: Give the current project's dev server a private live link on the tailnet, to open on a phone or another device, or send a file such as a fresh app build to the phone with Taildrop. Use when the user asks for a live link, a preview on their phone, to share the dev server with their own devices, or to get a build onto their phone.
+argument-hint: '[port] | status | stop | restart | doctor | send <file>'
 allowed-tools: Bash(bash "${CLAUDE_SKILL_DIR}/scripts/tailpeek" *)
 ---
 
@@ -16,6 +16,7 @@ How to map the arguments:
 - `status`, `stop` or `doctor`: add that word.
 - `restart`: add `--restart`.
 - `connect`: add `--connect`.
+- `send` and a file path: add `send <file>`. Pass `--to <device>` and `--name <name>` only when the user names them.
 
 ## What tailpeek changes on this Mac
 
@@ -25,6 +26,7 @@ Tell the user these facts before the first run in a session that can start a ser
 - If Tailscale is off and you pass `--connect`, tailpeek turns it on. This changes networking for the whole Mac.
 - tailpeek serves the dev server port with `tailscale serve`. Only devices that are signed in to the user's Tailscale account can open the link.
 - `/tailpeek stop` removes the link. If tailpeek started the job, `stop` also stops the job.
+- `send` starts no server and serves nothing. It copies the file to the user's own device with Taildrop.
 
 ## Prerequisites
 
@@ -41,4 +43,8 @@ Show each `todo=` line to the user as a short list of steps, and stop. Do not do
 5. tailpeek tests the link through the tunnel. If it prints `verified=no` or exits with code 2, do not present the link as working. Report the reason from its messages. If it printed a Tailscale link to enable Serve or HTTPS, give that link too.
 6. If tailpeek warns that the first render was slow, pass that warning on. It points to a problem in the project, not in the tunnel.
 
-Reply with the `url=` value from the output on its own line, so that it is easy to tap on a phone. Then add one short line. Say if tailpeek started a new server (`started=yes`) or found a running one, and give the `first_render=` time. If the output has a `log=` path, give it.
+7. For `send`, a `sent=` line means that the phone received the file, not that the app installed. Do not say that the build is installed. Tell the user that the file is on the phone, and that they install it there. If `send` stops and asks for `--to`, show the user the devices it lists and ask which one.
+
+After `send`, reply with the `sent=` and `to=` values in one line.
+
+For the other commands, reply with the `url=` value from the output on its own line, so that it is easy to tap on a phone. Then add one short line. Say if tailpeek started a new server (`started=yes`) or found a running one, and give the `first_render=` time. If the output has a `log=` path, give it.

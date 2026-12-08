@@ -84,6 +84,7 @@ tailpeek status          # dev servers in the project, and every served link: al
 tailpeek stop            # stop serving; stop the server only if tailpeek started it
 tailpeek --restart       # restart a running server under tailpeek
 tailpeek --connect       # turn on Tailscale first if it is off, without a question
+tailpeek send app.apk    # send a file to your phone with Taildrop, such as a fresh app build
 tailpeek update          # print the update command for your kind of install
 tailpeek doctor          # what is set up (ok=) and what is left for you (todo=)
 ```
@@ -94,12 +95,38 @@ The first time, Tailscale can ask you to enable Serve and HTTPS for your tailnet
 
 If Tailscale is off, tailpeek asks before it turns it on, because Tailscale changes networking for the whole Mac. If Tailscale does not answer, tailpeek opens the Tailscale app. If Tailscale is stopped, tailpeek runs `tailscale up`. With no terminal to ask on, tailpeek stops and tells you to run `tailpeek --connect`. If you are signed out, tailpeek stops and tells you to sign in in the Tailscale app. It never signs in for you.
 
+## Send a build to your phone
+
+A link shows the web app. To test a native app, such as an Android build from Tauri, Capacitor or React Native, the phone needs the app file. `tailpeek send` sends files with Taildrop (the file transfer of Tailscale) to a device of your own:
+
+```sh
+$ tailpeek send app-debug.apk --name my-app-fix-login.apk
+sent=my-app-fix-login.apk
+to=pixel-9-pro-xl
+os=android
+```
+
+`send` needs no project and no dev server. Without `--to`, it picks the one phone that Tailscale offers as a Taildrop target. If there are several, it stops and asks for `--to`. `--name` gives the file a new name on the phone, so that each build has its own name. If the transfer does not finish within 600 seconds, `send` stops it (set `TAILPEEK_SEND_TIMEOUT` to change this).
+
+A `sent=` line means that the phone received the file. It does not mean that the app installed. You install the APK on the phone. A debug build installs over the previous one only when both are signed with the same key.
+
+On Android, give Taildrop a folder before the first send: in the Tailscale app, open the settings and set "Taildrop directory access". Without a folder, the phone does not take the file, and tailscale says that the phone is "not replying". `send` then stops and tells you to set the folder.
+
+The build step belongs to your project, because every project builds in a different way. A coding agent can run the build and then `tailpeek send` as its last step. The build then waits on your phone when you come back to it, and it runs without the Mac.
+
+### iPhone
+
+An iPhone cannot install an app from a file. Taildrop saves an `.ipa` (an iOS app package) to Files, and nothing more, so `send` warns about it. For iOS, use TestFlight, or install a debug build from Xcode.
+
+If your app is a web view around web code, you can install it one time from Xcode with its web view pointed at the tailpeek link. In Capacitor, that is `server.url`. Changes to the web code then show when you reload the app. A change to native code needs a new install from Xcode. This works only while the Mac is awake. In Tauri, a page from a remote URL cannot call your commands unless a capability lists that URL under `remote.urls`. With a free Apple account, an app installed from Xcode stops opening after 7 days.
+
 ## Limits
 
 - tailpeek needs macOS, because it uses launchd and caffeinate.
 - A launchd job loaded by tailpeek does not survive a reboot or a logout. Run `tailpeek` again after one. `tailpeek status` shows the old link as dead until you do.
 - `caffeinate` stops idle sleep, and system sleep on AC power. If you close the lid on battery, the Mac still sleeps.
 - If the dev script is not plain `vite`, the dev server must listen on `127.0.0.1` itself. If it listens somewhere else, tailpeek stops with a message.
+- `send` cannot make an iPhone install an app. See "iPhone" above.
 - tailpeek uses `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`, which Vite does not document. If a Vite release removes it, tailpeek stops with a message, and you set `server.allowedHosts` from `process.env.TAILPEEK_HOST` in your Vite configuration.
 
 ## What the skill does on your Mac
