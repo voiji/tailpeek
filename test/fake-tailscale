@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A stand-in for the tailscale CLI, enough for tailpeek: status, up, and serve on/off/status.
+# A stand-in for the tailscale CLI, enough for tailpeek: status, up, serve on/off/status, and file cp.
 # It keeps the serve configuration in $FAKE_TS_DIR/serve.json, in the shape tailscale prints.
 set -euo pipefail
 dir="${FAKE_TS_DIR:?}"
@@ -15,7 +15,10 @@ state="$(cat "$dir/state" 2>/dev/null || echo Running)"
 if [ "$1 ${2:-}" = "status --json" ]; then
 	[ "$state" != NotRunning ] || { echo "failed to connect to local Tailscale service; is Tailscale running?" >&2; exit 1; }
 	# FAKE_TS_NO_PHONE=1 leaves the phone out of the tailnet, for the doctor test.
-	peer='"Peer":{"p1":{"OS":"iOS","Online":true,"HostName":"Test Phone"}},'
+	# FAKE_TS_TWO_PHONES=1 adds a second phone, for send's choice of device.
+	peer='"Peer":{"p1":{"OS":"iOS","Online":true,"HostName":"Test Phone","TailscaleIPs":["100.64.0.2"]},'
+	[ -z "${FAKE_TS_TWO_PHONES:-}" ] || peer="$peer"'"p3":{"OS":"android","Online":true,"HostName":"Test Pixel","TailscaleIPs":["100.64.0.4"]},'
+	peer="$peer"'"p2":{"OS":"macOS","Online":true,"HostName":"Test Laptop","TailscaleIPs":["100.64.0.3"]}},'
 	[ -z "${FAKE_TS_NO_PHONE:-}" ] || peer=""
 	echo "{\"BackendState\":\"$state\",$peer\"CertDomains\":[\"$host\"],\"Self\":{\"DNSName\":\"$host.\"}}"
 	exit 0
@@ -29,6 +32,35 @@ if [ "$1" = up ]; then
 	# FAKE_TS_UP_SLEEP=N makes up take N seconds, to test the timeout.
 	sleep "${FAKE_TS_UP_SLEEP:-0}"
 	echo Running >"$dir/state"
+	exit 0
+fi
+# file cp --targets lists the devices that can receive files, as "IP<tab>name".
+# file cp FILE... IP: copies the files into $FAKE_TS_DIR/inbox/IP, under --name if given.
+if [ "$1 ${2:-}" = "file cp" ]; then
+	shift 2
+	if [ "${1:-}" = --targets ]; then
+		[ -n "${FAKE_TS_NO_PHONE:-}" ] && exit 0
+		printf '100.64.0.2\ttest-phone\n'
+		[ -z "${FAKE_TS_TWO_PHONES:-}" ] || printf '100.64.0.4\ttest-pixel\n'
+		printf '100.64.0.3\ttest-laptop\n'
+		exit 0
+	fi
+	name="" files=() target=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--name) name="$2"; shift 2 ;;
+			--update-interval) shift 2 ;;
+			*:) target="${1%:}"; shift ;;
+			*) files+=("$1"); shift ;;
+		esac
+	done
+	[ -n "$target" ] || { echo "fake-tailscale: file cp needs a target" >&2; exit 1; }
+	[ -z "${FAKE_TS_CP_FAIL:-}" ] || { echo "fake file cp failed" >&2; exit 1; }
+	# FAKE_TS_CP_NOREPLY=1 prints the warning that tailscale prints for a phone that does not take files.
+	[ -z "${FAKE_TS_CP_NOREPLY:-}" ] || echo "# warning: $target is not replying; trying anyway" >&2
+	sleep "${FAKE_TS_CP_SLEEP:-0}"
+	mkdir -p "$dir/inbox/$target"
+	for f in "${files[@]}"; do cp "$f" "$dir/inbox/$target/${name:-${f##*/}}"; done
 	exit 0
 fi
 [ "$1" = serve ] || { echo "fake-tailscale: unsupported: $*" >&2; exit 1; }

@@ -4,6 +4,8 @@
 #   tailpeek [up] [--port N] [--dir PATH] [--restart] [--connect]   find or start the dev server, serve it, test the link
 #   tailpeek status [--dir PATH]             show dev servers in the project and every served link
 #   tailpeek stop [--port N] [--dir PATH]    stop serving; stop the dev server only if tailpeek started it
+#   tailpeek send FILE... [--to DEVICE] [--name NAME] [--connect]
+#                                            send files to your phone with Taildrop, such as a fresh app build
 #   tailpeek update                          print how to update tailpeek
 #   tailpeek doctor                          list what is set up (ok=) and what you still need to do (todo=)
 #
@@ -11,6 +13,10 @@
 # whose working directory is inside the project. --port skips detection, for when the caller knows.
 # Output ends with key=value lines (project=, port=, started=, log=, url=, verified=, first_render=)
 # so an agent can read them. The exit code is 2 when the link was served but did not answer.
+#
+# send needs no project and no dev server. Without --to, it picks the one phone that Tailscale
+# offers as a Taildrop target. It ends with sent= (one line per file) and to= lines. They prove that the phone
+# received the file, not that anything installed it. You install it on the phone.
 #
 # A server that tailpeek starts runs as a launchd job: it survives the agent or terminal that ran
 # tailpeek, restarts if it crashes, and keeps the Mac awake (caffeinate) while it runs.
@@ -28,6 +34,7 @@ START_TIMEOUT="${TAILPEEK_START_TIMEOUT:-90}"
 SLOW_RENDER="${TAILPEEK_SLOW_RENDER:-10}"
 VERIFY_TRIES="${TAILPEEK_VERIFY_TRIES:-20}"
 CONNECT_TIMEOUT="${TAILPEEK_CONNECT_TIMEOUT:-30}"
+SEND_TIMEOUT="${TAILPEEK_SEND_TIMEOUT:-600}"
 
 die() { echo "tailpeek: $*" >&2; exit 1; }
 say() { echo "tailpeek: $*" >&2; }
@@ -83,11 +90,15 @@ if [ "${1:-}" = update ]; then
 fi
 
 cmd="up"
-case "${1:-}" in up | status | stop) cmd="$1"; shift ;; esac
+case "${1:-}" in up | status | stop | send) cmd="$1"; shift ;; esac
 
-port="" dir="$PWD" restart=0 connect=0
+port="" dir="$PWD" restart=0 connect=0 to="" name="" files=()
 while [ $# -gt 0 ]; do
 	case "$1" in
+		--to | --name) [ "$cmd" = send ] || die "$1 works only with send"; [ $# -ge 2 ] || die "$1 needs a value"
+			if [ "$1" = --to ]; then to="$2"; else name="$2"; fi; shift 2 ;;
+		--to=* | --name=*) [ "$cmd" = send ] || die "${1%%=*} works only with send"
+			if [ "${1%%=*}" = --to ]; then to="${1#*=}"; else name="${1#*=}"; fi; shift ;;
 		--port) port="${2:?--port needs a number}"; shift 2 ;;
 		--port=*) port="${1#*=}"; shift ;;
 		--dir) dir="${2:?--dir needs a path}"; shift 2 ;;
@@ -96,7 +107,8 @@ while [ $# -gt 0 ]; do
 		--connect) connect=1; shift ;;
 		# The help is the comment block at the top of this file.
 		-h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
-		*) die "unknown argument: $1 (see tailpeek --help)" ;;
+		-*) die "unknown argument: $1 (see tailpeek --help)" ;;
+		*) [ "$cmd" = send ] || die "unknown argument: $1 (see tailpeek --help)"; files+=("$1"); shift ;;
 	esac
 done
 [ -z "$port" ] || [[ "$port" =~ ^[0-9]+$ ]] || die "--port must be a number, got '$port'"
@@ -202,8 +214,8 @@ connect_tailscale() {
 			# Only a bare 'tailscale up' turns Tailscale on without changing settings. With any flag,
 			# even --timeout, it can refuse when the user has non-default settings. So tailpeek runs
 			# it bare in the background and stops waiting after CONNECT_TIMEOUT seconds. It calls the
-			# binary, not the tailscale() function: $! must be the real process, so that the kill
-			# below stops it, and a late 'up' cannot connect after tailpeek has given up.
+			# command, not the tailscale() function, so that $! is a process that stop_bg can stop
+			# with its children, and a late 'up' cannot connect after tailpeek has given up.
 			out="$(mktemp)"
 			"$TAILSCALE" up >"$out" 2>&1 &
 			local up_pid=$! i=0
@@ -213,14 +225,22 @@ connect_tailscale() {
 				kill -0 "$up_pid" 2>/dev/null || break
 				sleep 1; i=$((i + 1))
 			done
-			kill "$up_pid" 2>/dev/null || true
-			wait "$up_pid" 2>/dev/null || true
+			stop_bg "$up_pid"
 			state="$(tailscale_state)"
 			[ "$state" = Running ] || { msg="$(cat "$out")"; rm -f "$out"; die "Tailscale did not connect within ${CONNECT_TIMEOUT}s (state: $state). $msg"; }
 			rm -f "$out"
 			;;
 	esac
 	say "Tailscale is on"
+}
+
+# Stop the background process $1 and its children. The tailscale command that Homebrew installs
+# is a shell script that runs the app's binary without exec, so $! is the script: a kill of the
+# script alone leaves the real 'tailscale up' or 'file cp' running.
+stop_bg() {
+	pkill -TERM -P "$1" 2>/dev/null || true
+	kill "$1" 2>/dev/null || true
+	wait "$1" 2>/dev/null || true
 }
 
 tailnet_host() {
@@ -346,6 +366,82 @@ verify_link() {
 		say "the first render took ${t#* }s (over ${SLOW_RENDER}s). Look for a slow import, such as a whole icon library."
 	return 0
 }
+
+# Send files to a device of your own with Taildrop (tailscale file cp), such as an app build to
+# install on the phone. Prints sent= per file and to=. A received file is not an installed app:
+# the user installs it on the phone. An iPhone cannot install an .ipa this way at all.
+send_files() {
+	local f targets json rows ip n os pick phones count out cp_pid i=0 cp_args=(--update-interval 0)
+	[ "${#files[@]}" -gt 0 ] || die "send needs a file: tailpeek send FILE [--to DEVICE] [--name NAME]"
+	for f in "${files[@]}"; do [ -f "$f" ] || die "no such file: $f"; done
+	if [ -n "$name" ]; then
+		[ "${#files[@]}" = 1 ] || die "--name works with one file only"
+		cp_args+=(--name "$name")
+	fi
+	connect_tailscale
+	# --targets lists the candidates: your own devices that Tailscale offers for Taildrop. A listed
+	# device can still refuse the file (see "not replying" below). Each line is "IP<tab>name". The name is the DNS label (pixel-9-pro-xl), not the HostName
+	# that the status shows ("Pixel 9 Pro XL"), so the OS comes from the status, joined on the IP.
+	targets="$(tailscale file cp --targets 2>/dev/null || true)"
+	[ -n "$targets" ] || die "Tailscale offers no device of yours for Taildrop. Open Tailscale on the phone, and make sure that it is signed in to the same account."
+	json="$(tailscale status --json)"
+	rows="$(while IFS=$'\t' read -r ip n; do
+		[ -n "$ip" ] || continue
+		os="$(jq -r --arg ip "$ip" '[(.Peer // {})[] | select((.TailscaleIPs // []) | index($ip)) | .OS] | first // "unknown"' <<<"$json")"
+		printf '%s\t%s\t%s\n' "$ip" "$n" "$os"
+	done <<<"$targets")"
+	if [ -n "$to" ]; then
+		pick="$(awk -F'\t' -v t="$to" 'tolower($2) == tolower(t) || $1 == t { print; exit }' <<<"$rows")"
+		[ -n "$pick" ] || die "'$to' cannot receive files now. Devices that can: $(cut -f2 <<<"$rows" | paste -sd, - | sed 's/,/, /g')"
+	else
+		phones="$(awk -F'\t' '$3 == "android" || $3 == "iOS"' <<<"$rows")"
+		count="$(grep -c . <<<"$phones" || true)"
+		case "$count" in
+			1) pick="$phones" ;;
+			0) die "no phone can receive files now. Open Tailscale on the phone, or pass --to with one of: $(cut -f2 <<<"$rows" | paste -sd, - | sed 's/,/, /g')" ;;
+			*) die "several phones can receive files. Pass --to with one of: $(cut -f2 <<<"$phones" | paste -sd, - | sed 's/,/, /g')" ;;
+		esac
+	fi
+	ip="$(cut -f1 <<<"$pick")" n="$(cut -f2 <<<"$pick")" os="$(cut -f3 <<<"$pick")"
+	if [ "$os" = iOS ]; then
+		for f in "${files[@]}"; do
+			case "$f" in *.ipa) say "an iPhone cannot install an .ipa from Taildrop; it only saves it to Files. Use TestFlight or Xcode for iOS builds." ;; esac
+		done
+	fi
+	say "sending $(printf '%s ' "${files[@]##*/}")to $n ($os)"
+	# Like 'tailscale up' above: run the binary in the background, and stop waiting after
+	# SEND_TIMEOUT seconds, so that a phone that went offline cannot hang an agent's last step.
+	out="$(mktemp)"
+	"$TAILSCALE" file cp "${cp_args[@]}" "${files[@]}" "$ip:" >"$out" 2>&1 &
+	cp_pid=$!
+	while kill -0 "$cp_pid" 2>/dev/null && [ "$i" -lt "$SEND_TIMEOUT" ]; do sleep 1; i=$((i + 1)); done
+	if kill -0 "$cp_pid" 2>/dev/null; then
+		stop_bg "$cp_pid"
+		# tailscale prints "is not replying" about 4 seconds in when the device does not answer the
+		# transfer. Seen on a Pixel (Tailscale for Android): its peer API answered, but the upload
+		# hung until Taildrop had a folder to save into ("Taildrop directory access" in the app's
+		# settings). Opening the app did not help. After the folder was set, a 39 MB APK took 3.6 s.
+		if grep -q "not replying" "$out"; then
+			rm -f "$out"
+			die "$n did not accept the file within ${SEND_TIMEOUT}s: tailscale says that it is not replying. On Android, open the Tailscale app on $n, give Taildrop a folder to save files in (Taildrop directory access in its settings), and run send again."
+		fi
+		rm -f "$out"
+		die "the transfer to $n did not finish within ${SEND_TIMEOUT}s (raise TAILPEEK_SEND_TIMEOUT for a slow link)"
+	fi
+	if ! wait "$cp_pid"; then
+		cat "$out" >&2; rm -f "$out"
+		die "the transfer to $n failed"
+	fi
+	rm -f "$out"
+	if [ -n "$name" ]; then echo "sent=$name"; else for f in "${files[@]}"; do echo "sent=${f##*/}"; done; fi
+	echo "to=$n"
+	echo "os=$os"
+}
+
+if [ "$cmd" = send ]; then
+	send_files
+	exit
+fi
 
 root="$(project_root "$dir")"
 

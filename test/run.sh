@@ -155,5 +155,55 @@ ts_set Stopped
 out="$(answer "")"
 check "on a terminal, Enter turns it on" 'grep -q "Tailscale is on" <<<"$out" && called up && [ "$(ts_state)" = Running ]'
 
+echo "9. send"
+# send needs no project, so it runs from a folder without a package.json.
+ts_set Running
+mkdir -p "$tmp/elsewhere"; cd "$tmp/elsewhere" || exit 1
+echo apk >app-debug.apk; echo notes >notes.txt
+inbox="$FAKE_TS_DIR/inbox"
+out="$("$tailpeek" send app-debug.apk 2>&1)"; code=$?
+check "with one phone, it sends there, outside a project" '[ "$code" = 0 ] && cmp -s app-debug.apk "$inbox/100.64.0.2/app-debug.apk"'
+check "it prints sent=, to= and os=" 'grep -qx "sent=app-debug.apk" <<<"$out" && grep -qx "to=test-phone" <<<"$out" && grep -qx "os=iOS" <<<"$out"'
+check "it turns off the progress line, which an agent cannot read" 'called "file cp --update-interval 0"'
+out="$("$tailpeek" send app-debug.apk notes.txt 2>&1)"
+check "several files give one sent= line each" '[ "$(grep -c "^sent=" <<<"$out")" = 2 ] && [ -f "$inbox/100.64.0.2/notes.txt" ]'
+out="$("$tailpeek" send app-debug.apk --name roosty-main-abc123.apk 2>&1)"
+check "--name renames the file on the phone" 'grep -qx "sent=roosty-main-abc123.apk" <<<"$out" && [ -f "$inbox/100.64.0.2/roosty-main-abc123.apk" ]'
+out="$("$tailpeek" send app-debug.apk notes.txt --name x.apk 2>&1)"; code=$?
+check "--name with two files is refused" '[ "$code" = 1 ] && grep -q "one file only" <<<"$out"'
+out="$("$tailpeek" send app-debug.apk --to TEST-LAPTOP 2>&1)"
+check "--to picks a device by name, in any case" 'grep -qx "to=test-laptop" <<<"$out" && [ -f "$inbox/100.64.0.3/app-debug.apk" ]'
+out="$("$tailpeek" send app-debug.apk --to nowhere 2>&1)"; code=$?
+check "an unknown --to fails and lists the devices that can receive" '[ "$code" = 1 ] && grep -q "test-phone, test-laptop" <<<"$out"'
+out="$(FAKE_TS_TWO_PHONES=1 "$tailpeek" send app-debug.apk 2>&1)"; code=$?
+check "with two phones and no --to, it asks for --to and sends nothing new" '[ "$code" = 1 ] && grep -q "several phones" <<<"$out" && [ ! -d "$inbox/100.64.0.4" ]'
+out="$(FAKE_TS_NO_PHONE=1 "$tailpeek" send app-debug.apk 2>&1)"; code=$?
+check "with no device that can receive, it says to open Tailscale on the phone" '[ "$code" = 1 ] && grep -q "Open Tailscale on the phone" <<<"$out"'
+out="$("$tailpeek" send missing.apk 2>&1)"; code=$?
+check "a missing file fails before any transfer" '[ "$code" = 1 ] && grep -q "no such file: missing.apk" <<<"$out"'
+out="$(FAKE_TS_CP_FAIL=1 "$tailpeek" send app-debug.apk 2>&1)"; code=$?
+check "a failed transfer fails, shows the error, and prints no sent=" '[ "$code" = 1 ] && grep -q "fake file cp failed" <<<"$out" && ! grep -q "^sent=" <<<"$out"'
+out="$(FAKE_TS_CP_SLEEP=6 TAILPEEK_SEND_TIMEOUT=2 "$tailpeek" send app-debug.apk --name slow.apk 2>&1)"; code=$?
+check "a transfer that hangs stops after TAILPEEK_SEND_TIMEOUT" '[ "$code" = 1 ] && grep -q "did not finish within 2s" <<<"$out"'
+sleep 5
+check "and the stopped transfer does not land later" '[ ! -f "$inbox/100.64.0.2/slow.apk" ]'
+# The tailscale command from Homebrew is a shell script that runs the app's binary without exec.
+# A kill of that script alone leaves the transfer running, so test through such a wrapper too.
+mkdir -p "$tmp/wrapbin"
+printf '#!/bin/sh\n"%s" "$@"\n' "$here/fake-tailscale" >"$tmp/wrapbin/tailscale"; chmod +x "$tmp/wrapbin/tailscale"
+out="$(PATH="$tmp/wrapbin:$PATH" FAKE_TS_CP_SLEEP=6 TAILPEEK_SEND_TIMEOUT=2 "$tailpeek" send app-debug.apk --name wrapped.apk 2>&1)"; code=$?
+sleep 5
+check "through a wrapper script, the timeout also stops the real transfer" '[ "$code" = 1 ] && [ ! -f "$inbox/100.64.0.2/wrapped.apk" ]'
+out="$(FAKE_TS_CP_NOREPLY=1 FAKE_TS_CP_SLEEP=4 TAILPEEK_SEND_TIMEOUT=2 "$tailpeek" send app-debug.apk --name noreply.apk 2>&1)"; code=$?
+check "a phone that is not replying gets a message to give Taildrop a folder" '[ "$code" = 1 ] && grep -q "give Taildrop a folder" <<<"$out"'
+echo ipa >app.ipa
+out="$("$tailpeek" send app.ipa 2>&1)"
+check "an .ipa to an iPhone gets a warning that it cannot install" 'grep -q "cannot install an .ipa" <<<"$out"'
+ts_set Stopped
+out="$("$tailpeek" send app-debug.apk </dev/null 2>&1)"; code=$?
+check "with Tailscale off, send also asks for --connect" '[ "$code" = 1 ] && grep -q -- "tailpeek --connect" <<<"$out" && ! called up'
+out="$("$tailpeek" --to x 2>&1)"; code=$?
+check "--to outside send is refused" '[ "$code" = 1 ] && grep -q "works only with send" <<<"$out"'
+
 echo
 if [ "$failures" = 0 ]; then echo "all checks passed"; else echo "$failures check(s) failed"; exit 1; fi
