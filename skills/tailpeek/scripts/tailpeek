@@ -127,7 +127,8 @@ project_root() {
 # Print "pid port" for every TCP listener whose working directory is inside $1.
 listeners_in() {
 	local root="$1" pid="" line cwd
-	lsof -nP -iTCP -sTCP:LISTEN -Fpn 2>/dev/null | while IFS= read -r line; do
+	# lsof exits 1 when nothing listens. Under pipefail that would end tailpeek with no message.
+	{ lsof -nP -iTCP -sTCP:LISTEN -Fpn 2>/dev/null || true; } | while IFS= read -r line; do
 		case "$line" in
 			p*) pid="${line#p}" ;;
 			n*)

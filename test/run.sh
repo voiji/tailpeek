@@ -105,6 +105,11 @@ pid="$(job_pid "$lbl")"
 check "the job is gone" '[ -z "$(job_pid "$lbl")" ]'
 check "caffeinate is gone" '! pgrep -P "$pid" -x caffeinate >/dev/null'
 check "no link is served" '"$tailpeek" status | grep -q "links: none served"'
+# lsof exits 1 when nothing listens, as on a fresh CI runner. tailpeek once ended there with no message.
+mkdir -p "$tmp/nolsof"; printf '#!/bin/sh\nexit 1\n' >"$tmp/nolsof/lsof"; chmod +x "$tmp/nolsof/lsof"
+out="$(PATH="$tmp/nolsof:$PATH" TAILPEEK_START_TIMEOUT=2 "$tailpeek" 2>&1)"; code=$?
+check "when lsof finds no listener, tailpeek still starts the server and says what went wrong" \
+	'[ "$code" = 1 ] && grep -q "no dev server listened within 2s" <<<"$out"'
 
 echo "7. doctor"
 out="$("$tailpeek" doctor)"; code=$?
