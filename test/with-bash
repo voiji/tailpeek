@@ -1,0 +1,10 @@
+#!/bin/sh
+# Run a command with the bash at $1 first on the PATH, so '#!/usr/bin/env bash' scripts use it.
+# Usage: test/with-bash /bin/bash test/run.sh
+set -eu
+b="$1"; shift
+d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
+ln -s "$b" "$d/bash"
+PATH="$d:$PATH"; export PATH
+bash --version | head -1
+"$@"

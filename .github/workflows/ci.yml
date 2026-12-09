@@ -1,0 +1,49 @@
+# On every pull request and every push to main: shellcheck, and the end-to-end suite (test/run.sh)
+# on a macOS runner, because tailpeek uses launchd and caffeinate. release.yml calls this workflow too.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: shellcheck -S warning install.sh skills/tailpeek/scripts/tailpeek test/run.sh test/fake-tailscale test/fake-open test/with-bash
+
+  # One macOS job runs the suite twice, with /bin/bash 3.2 and then Homebrew bash 5. Two jobs would
+  # need two macOS runners, and GitHub often fails to give one ("not acquired ... after multiple attempts").
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Homebrew bash
+        run: brew list bash >/dev/null 2>&1 || brew install bash
+
+      - name: Show the tools that the suite uses
+        run: |
+          launchctl print "gui/$(id -u)" >/dev/null && echo "gui/$(id -u) domain: present"
+          command -v jq expect node caffeinate lsof
+
+      # The scripts start with '#!/usr/bin/env bash', so the first bash on the PATH runs them.
+      # Each step puts its bash first on the PATH, through a link in a folder of its own.
+      - name: test/run.sh with bash 3.2
+        if: ${{ !cancelled() }}
+        run: test/with-bash /bin/bash test/run.sh
+
+      - name: test/run.sh with bash 5
+        if: ${{ !cancelled() }}
+        run: test/with-bash "$(brew --prefix)/bin/bash" test/run.sh

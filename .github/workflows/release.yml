@@ -1,4 +1,4 @@
-# On a version tag (v1.2.3): lint, create the GitHub release, and point the Homebrew
+# On a version tag (v1.2.3): run the CI checks, create the GitHub release, and point the Homebrew
 # formula in voiji/homebrew-tap at the tag's source archive and its sha256.
 #
 # Needs the repository secret HOMEBREW_TAP_TOKEN: a fine-grained GitHub token with
@@ -13,15 +13,11 @@ permissions:
   contents: write
 
 jobs:
-  lint:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-      - name: shellcheck
-        run: shellcheck -S warning install.sh skills/tailpeek/scripts/tailpeek test/run.sh test/fake-tailscale test/fake-open
+  checks:
+    uses: ./.github/workflows/ci.yml
 
   release:
-    needs: lint
+    needs: checks
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}

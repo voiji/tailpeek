@@ -21,7 +21,12 @@ cd "$tmp/project" || exit 1
 
 failures=0
 pass() { echo "  ok    $1"; }
-fail() { echo "  FAIL  $1"; failures=$((failures + 1)); }
+# After a failed check, show what tailpeek printed, once for each output. A CI log has nothing else.
+shown=""
+fail() {
+	echo "  FAIL  $1"; failures=$((failures + 1))
+	if [ -n "${out:-}" ] && [ "$out" != "$shown" ]; then sed 's/^/        | /' <<<"$out"; shown="$out"; fi
+}
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 
 label() { sed -n 's/^label=//p' "$XDG_STATE_HOME"/tailpeek/*.env 2>/dev/null | head -1; }
@@ -87,7 +92,8 @@ check "a new server process took over" '[ -n "$new_server" ] && [ "$new_server" 
 check "the server answers again" 'curl -s -o /dev/null -m 2 http://127.0.0.1:5391/'
 
 echo "5. after a reboot the link is dead, and tailpeek brings it back"
-launchctl bootout "gui/$(id -u)/$lbl"; sleep 1
+# With an empty label, 'launchctl bootout gui/<uid>/' ends the whole login session, so guard it.
+[ -z "$lbl" ] || launchctl bootout "gui/$(id -u)/$lbl"; sleep 1
 check "status reports the link as dead" '"$tailpeek" status | grep -q "(dead"'
 out="$("$tailpeek" 2>&1)"
 check "started=yes" 'grep -qx "started=yes" <<<"$out"'
@@ -99,6 +105,11 @@ pid="$(job_pid "$lbl")"
 check "the job is gone" '[ -z "$(job_pid "$lbl")" ]'
 check "caffeinate is gone" '! pgrep -P "$pid" -x caffeinate >/dev/null'
 check "no link is served" '"$tailpeek" status | grep -q "links: none served"'
+# lsof exits 1 when nothing listens, as on a fresh CI runner. tailpeek once ended there with no message.
+mkdir -p "$tmp/nolsof"; printf '#!/bin/sh\nexit 1\n' >"$tmp/nolsof/lsof"; chmod +x "$tmp/nolsof/lsof"
+out="$(PATH="$tmp/nolsof:$PATH" TAILPEEK_START_TIMEOUT=2 "$tailpeek" 2>&1)"; code=$?
+check "when lsof finds no listener, tailpeek still starts the server and says what went wrong" \
+	'[ "$code" = 1 ] && grep -q "no dev server listened within 2s" <<<"$out"'
 
 echo "7. doctor"
 out="$("$tailpeek" doctor)"; code=$?
