@@ -266,7 +266,8 @@ package_manager() {
 }
 
 # Remove the launchd job $1, if it exists. Removing it ends the server and stops the restarts.
-job_remove() { launchctl bootout "gui/$(id -u)/$1" 2>/dev/null; }
+# An empty $1 would make it 'launchctl bootout gui/<uid>/', which ends the whole login session.
+job_remove() { [ -n "$1" ] && launchctl bootout "gui/$(id -u)/$1" 2>/dev/null; }
 
 state_file() { echo "$STATE_DIR/$(printf '%s' "$1" | shasum | cut -c1-12).env"; }
 state_get() { [ -f "$1" ] && sed -n "s/^$2=//p" "$1" | tail -1 || true; }
