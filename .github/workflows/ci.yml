@@ -20,30 +20,30 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - run: shellcheck -S warning install.sh skills/tailpeek/scripts/tailpeek test/run.sh test/fake-tailscale test/fake-open
+      - run: shellcheck -S warning install.sh skills/tailpeek/scripts/tailpeek test/run.sh test/fake-tailscale test/fake-open test/with-bash
 
+  # One macOS job runs the suite twice, with /bin/bash 3.2 and then Homebrew bash 5. Two jobs would
+  # need two macOS runners, and GitHub often fails to give one ("not acquired ... after multiple attempts").
   test:
-    name: test (bash ${{ matrix.bash }})
     runs-on: macos-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        bash: ["3.2", "5"]
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
 
-      # The scripts start with '#!/usr/bin/env bash', so the first bash on the PATH runs them.
-      - name: Put bash ${{ matrix.bash }} first on the PATH
-        run: |
-          if [ "${{ matrix.bash }}" = 3.2 ]; then b=/bin/bash; else brew list bash >/dev/null 2>&1 || brew install bash; b="$(brew --prefix)/bin/bash"; fi
-          mkdir -p "$RUNNER_TEMP/bash"; ln -sf "$b" "$RUNNER_TEMP/bash/bash"
-          echo "$RUNNER_TEMP/bash" >>"$GITHUB_PATH"
+      - name: Install Homebrew bash
+        run: brew list bash >/dev/null 2>&1 || brew install bash
 
       - name: Show the tools that the suite uses
         run: |
-          bash --version | head -1
           launchctl print "gui/$(id -u)" >/dev/null && echo "gui/$(id -u) domain: present"
           command -v jq expect node caffeinate lsof
 
-      - run: test/run.sh
+      # The scripts start with '#!/usr/bin/env bash', so the first bash on the PATH runs them.
+      # Each step puts its bash first on the PATH, through a link in a folder of its own.
+      - name: test/run.sh with bash 3.2
+        if: ${{ !cancelled() }}
+        run: test/with-bash /bin/bash test/run.sh
+
+      - name: test/run.sh with bash 5
+        if: ${{ !cancelled() }}
+        run: test/with-bash "$(brew --prefix)/bin/bash" test/run.sh
