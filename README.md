@@ -41,11 +41,12 @@ Homebrew installs a tagged release, and it checks the download against a sha256 
 To use the `/tailpeek` skill in Claude Code, link it from the Homebrew install:
 
 ```sh
-mkdir -p ~/.claude/skills
-ln -sfn "$(brew --prefix)/opt/tailpeek/share/tailpeek/skills/tailpeek" ~/.claude/skills/tailpeek
+skills="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
+mkdir -p "$skills"
+ln -sfn "$(brew --prefix)/opt/tailpeek/share/tailpeek/skills/tailpeek" "$skills/tailpeek"
 ```
 
-The link points at the current version, so it keeps working after `brew upgrade tailpeek`. To remove tailpeek, run `brew uninstall tailpeek` and `rm ~/.claude/skills/tailpeek`.
+If `CLAUDE_CONFIG_DIR` is set, the skill goes to `$CLAUDE_CONFIG_DIR/skills`. Otherwise it goes to `~/.claude/skills`. The link points at the current version, so it keeps working after `brew upgrade tailpeek`. To remove tailpeek, run `brew uninstall tailpeek` and `rm "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/tailpeek"`.
 
 ### One-line installer
 
